@@ -502,6 +502,12 @@ describe('computeSalesPeriodReport & salesReportExport', () => {
       ['2026-10', 'Octubre 2026', 1, 58],
       ['2026-11', 'Noviembre 2026', 2, 156],
     ]);
+
+    const consolidated = computeSalesPeriodReport(multiDateOrders, fullRange, 'period');
+    expect(consolidated.rows).toHaveLength(1);
+    expect(consolidated.rows[0].label).toBe('01/10/2026 – 30/11/2026');
+    expect(consolidated.rows[0].ordersCount).toBe(3);
+    expect(consolidated.rows[0].totalUsd).toBe(214);
   });
 
   it('generates Excel-compatible UTF-8 BOM CSV and printable HTML report', () => {

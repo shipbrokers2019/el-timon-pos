@@ -30,7 +30,7 @@ import {
 import { usePos } from '../../store/PosProvider';
 import type { PaymentMethod } from '../../types/pos';
 
-type PeriodPreset = 'hoy' | 'semana' | 'mes' | '30d' | 'anio' | 'custom';
+type PeriodPreset = 'hoy' | 'semana' | 'mes' | 'anio' | 'custom';
 
 const PAYMENT_LABELS: ReadonlyArray<{ method: PaymentMethod; label: string }> = [
   { method: 'zelle', label: 'Zelle' },
@@ -117,26 +117,6 @@ function buildRange(
     };
   }
 
-  if (preset === '30d') {
-    const start = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate() - 29,
-      0,
-      0,
-      0,
-      0,
-    );
-    const fromStr = toLocalDateInputValue(start);
-    return {
-      fromIso: start.toISOString(),
-      toIso: endOfToday.toISOString(),
-      fromDateStr: fromStr,
-      toDateStr: todayStr,
-      label: `Últimos 30 días (${fromStr} a ${todayStr})`,
-    };
-  }
-
   if (preset === 'anio') {
     const start = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
     const fromStr = toLocalDateInputValue(start);
@@ -203,24 +183,35 @@ function getCurrencySplit(byPaymentMethod: {
   };
 }
 
+function getGranularityForPreset(preset: PeriodPreset): ReportGranularity {
+  switch (preset) {
+    case 'hoy':
+    case 'semana':
+      return 'day';
+    case 'mes':
+      return 'week';
+    case 'anio':
+      return 'month';
+    case 'custom':
+      return 'period';
+  }
+}
+
 export function AnalyticsView() {
   const { state } = usePos();
   const [preset, setPreset] = useState<PeriodPreset>('hoy');
-  const [granularity, setGranularity] = useState<ReportGranularity>('day');
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
   const [expandedRowKey, setExpandedRowKey] = useState<string | null>(null);
   const todayStr = useMemo(() => toLocalDateInputValue(new Date()), []);
   const [customFrom, setCustomFrom] = useState<string>(todayStr);
   const [customTo, setCustomTo] = useState<string>(todayStr);
 
+  const granularity = getGranularityForPreset(preset);
+
   const handleSelectPreset = (nextPreset: PeriodPreset) => {
     setPreset(nextPreset);
+    setExpandedRowKey(null);
     setExportFeedback(null);
-    if (nextPreset === 'anio') {
-      setGranularity('month');
-    } else if (nextPreset === 'hoy' || nextPreset === 'semana') {
-      setGranularity('day');
-    }
   };
 
   const range = useMemo(
@@ -320,9 +311,8 @@ export function AnalyticsView() {
               { id: 'hoy', label: 'Hoy' },
               { id: 'semana', label: 'Esta semana' },
               { id: 'mes', label: 'Este mes' },
-              { id: '30d', label: '30 días' },
               { id: 'anio', label: 'Este año' },
-              { id: 'custom', label: 'Rango personalizado' },
+              { id: 'custom', label: 'Por período' },
             ] as const
           ).map((item) => (
             <button
@@ -408,37 +398,6 @@ export function AnalyticsView() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div
-              className="inline-flex rounded-xl bg-white border border-[#E5DFD3] p-1 gap-1"
-              role="group"
-              aria-label="Agrupación del reporte"
-            >
-              {(
-                [
-                  { id: 'day', label: 'Por día' },
-                  { id: 'week', label: 'Por semana' },
-                  { id: 'month', label: 'Por mes' },
-                ] as const
-              ).map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  aria-pressed={granularity === option.id}
-                  onClick={() => {
-                    setGranularity(option.id);
-                    setExportFeedback(null);
-                  }}
-                  className={`min-h-10 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                    granularity === option.id
-                      ? 'bg-[#0E7490] text-white'
-                      : 'text-[#0F2A36] hover:bg-[#F2EDE4]'
-                  }`}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-
             <button
               type="button"
               disabled={periodReport.rows.length === 0}

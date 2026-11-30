@@ -4,6 +4,7 @@ const GRANULARITY_TITLES: Record<ReportGranularity, string> = {
   day: 'Diario',
   week: 'Semanal',
   month: 'Mensual',
+  period: 'Por Período',
 };
 
 function escapeCsvCell(value: string | number): string {
@@ -286,7 +287,14 @@ export function buildSalesReportFilename(
   fromDate: string,
   toDate: string,
 ): string {
-  const unit = granularity === 'day' ? 'diario' : granularity === 'week' ? 'semanal' : 'mensual';
+  const unit =
+    granularity === 'day'
+      ? 'diario'
+      : granularity === 'week'
+        ? 'semanal'
+        : granularity === 'month'
+          ? 'mensual'
+          : 'periodo';
   return `reporte-ventas-${unit}-${fromDate}-a-${toDate}.csv`;
 }
 

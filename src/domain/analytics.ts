@@ -62,7 +62,7 @@ export interface AnalyticsReport {
   ingredientUsage: IngredientUsageStat[];
 }
 
-export type ReportGranularity = 'day' | 'week' | 'month';
+export type ReportGranularity = 'day' | 'week' | 'month' | 'period';
 
 export interface SalesPeriodTotals {
   ordersCount: number;
@@ -438,6 +438,38 @@ export function computeSalesPeriodReport(
     (order) => order.status === 'cerrada' && isWithinRange(order.closedAt, fromMs, toMs),
   );
 
+  const totals = aggregateOrdersToTotals(closedOrders);
+
+  if (granularity === 'period') {
+    if (closedOrders.length === 0) {
+      return {
+        granularity,
+        fromIso: range.fromIso,
+        toIso: range.toIso,
+        rows: [],
+        totals,
+      };
+    }
+    const fromD = new Date(fromMs);
+    const toD = new Date(toMs);
+    const fromLabel = `${pad2(fromD.getDate())}/${pad2(fromD.getMonth() + 1)}/${fromD.getFullYear()}`;
+    const toLabel = `${pad2(toD.getDate())}/${pad2(toD.getMonth() + 1)}/${toD.getFullYear()}`;
+    const label = fromLabel === toLabel ? fromLabel : `${fromLabel} – ${toLabel}`;
+    return {
+      granularity,
+      fromIso: range.fromIso,
+      toIso: range.toIso,
+      rows: [
+        {
+          key: `${range.fromIso}_${range.toIso}`,
+          label,
+          ...totals,
+        },
+      ],
+      totals,
+    };
+  }
+
   const bucketMap = new Map<string, { label: string; orders: Order[] }>();
 
   for (const order of closedOrders) {
@@ -461,8 +493,6 @@ export function computeSalesPeriodReport(
       label: bucket.label,
       ...aggregateOrdersToTotals(bucket.orders),
     }));
-
-  const totals = aggregateOrdersToTotals(closedOrders);
 
   return {
     granularity,
