@@ -163,7 +163,7 @@ rules_version = '2';
 //   - totalBs: number (optional, 0..10000000000, immutable once cerrado)
 //   - totalSalesUsd: number (optional, 0..10000000, immutable once cerrado)
 //   - totalSalesBs: number (optional, 0..10000000000, immutable once cerrado)
-//   - totalsByMethod: map (optional, keys in ['zelle','efectivo_usd','debito_punto','efectivo_bs'])
+//   - totalsByMethod: map (optional, keys in ['zelle','efectivo_usd','debito_punto','efectivo_bs','pago_movil'])
 //   - notes: string | null (optional, 0..500 chars)
 //   - updatedAt: timestamp | ISO-8601 string (optional)
 //
@@ -602,7 +602,7 @@ service cloud.firestore {
         isNullableString(data, 'closedBy', 1, 128) &&
         (!('totalsByMethod' in data) || (
           data.totalsByMethod is map &&
-          data.totalsByMethod.keys().hasOnly(['zelle', 'efectivo_usd', 'debito_punto', 'efectivo_bs'])
+          data.totalsByMethod.keys().hasOnly(['zelle', 'efectivo_usd', 'debito_punto', 'efectivo_bs', 'pago_movil'])
         )) &&
         isNullableString(data, 'notes', 0, 500) &&
         isOptionalTimestampOrIso(data, 'updatedAt');

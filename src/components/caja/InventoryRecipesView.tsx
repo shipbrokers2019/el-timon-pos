@@ -6,6 +6,7 @@ import {
   BookOpen,
   CheckCircle2,
   Package,
+  Pencil,
   Plus,
   Save,
   Trash2,
@@ -71,6 +72,13 @@ export function InventoryRecipesView() {
   const [newIngUnit, setNewIngUnit] = useState<Unit>('kg');
   const [newIngStock, setNewIngStock] = useState('0');
   const [newIngMinStock, setNewIngMinStock] = useState('1');
+
+  // Edit existing ingredient inline form
+  const [editingIngredient, setEditingIngredient] = useState<Ingredient | null>(null);
+  const [editIngName, setEditIngName] = useState('');
+  const [editIngUnit, setEditIngUnit] = useState<Unit>('kg');
+  const [editIngMinStock, setEditIngMinStock] = useState('0');
+  const [editIngUnitCost, setEditIngUnitCost] = useState('');
 
   // Recipe editor state
   const [editingMenuItemId, setEditingMenuItemId] = useState<string | null>(null);
@@ -156,6 +164,63 @@ export function InventoryRecipesView() {
       setFeedbackMessage(`Insumo "${cleanName}" creado.`);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'No se pudo crear el insumo.');
+    }
+  };
+
+  const openEditIngredientForm = (ingredient: Ingredient) => {
+    setAdjustingIngredient(null);
+    setShowNewIngredient(false);
+    setEditingIngredient(ingredient);
+    setEditIngName(ingredient.name);
+    setEditIngUnit(ingredient.unit);
+    setEditIngMinStock(String(ingredient.minStock));
+    setEditIngUnitCost(
+      ingredient.unitCostUsd !== undefined ? String(ingredient.unitCostUsd) : '',
+    );
+    setErrorMessage(null);
+    setFeedbackMessage(null);
+  };
+
+  const handleSaveEditedIngredient = async () => {
+    if (!editingIngredient) {
+      return;
+    }
+    const cleanName = editIngName.trim();
+    if (!cleanName) {
+      setErrorMessage('El nombre del insumo es obligatorio.');
+      return;
+    }
+    const minStock = Number(editIngMinStock.replace(',', '.'));
+    if (!Number.isFinite(minStock) || minStock < 0) {
+      setErrorMessage('El stock mínimo debe ser un número mayor o igual a 0.');
+      return;
+    }
+    const rawCost = editIngUnitCost.trim();
+    let unitCostUsd: number | undefined = undefined;
+    if (rawCost !== '') {
+      const parsedCost = Number(rawCost.replace(',', '.'));
+      if (!Number.isFinite(parsedCost) || parsedCost < 0) {
+        setErrorMessage('El costo unitario debe ser un número mayor o igual a 0.');
+        return;
+      }
+      unitCostUsd = parsedCost;
+    }
+    setErrorMessage(null);
+    try {
+      await saveIngredient({
+        id: editingIngredient.id,
+        name: cleanName,
+        unit: editIngUnit,
+        stock: editingIngredient.stock,
+        minStock,
+        ...(unitCostUsd !== undefined ? { unitCostUsd } : {}),
+      });
+      setEditingIngredient(null);
+      setFeedbackMessage(`Insumo "${cleanName}" actualizado.`);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'No se pudo actualizar el insumo.',
+      );
     }
   };
 
@@ -483,6 +548,112 @@ export function InventoryRecipesView() {
             </section>
           )}
 
+          {/* Edit Ingredient Panel */}
+          {editingIngredient && (
+            <section className="p-5 rounded-2xl bg-white border-2 border-[#0E7490] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-base font-extrabold text-[#0F2A36]">
+                  Editar insumo · {editingIngredient.name}
+                </h3>
+                <span className="text-xs font-bold text-[#0F2A36]/75 tabular-nums">
+                  Stock actual: {formatQty(editingIngredient.stock)} {editingIngredient.unit}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="edit-ing-name"
+                    className="block text-xs font-bold text-[#0F2A36] mb-1"
+                  >
+                    Nombre del insumo
+                  </label>
+                  <input
+                    id="edit-ing-name"
+                    type="text"
+                    value={editIngName}
+                    onChange={(e) => setEditIngName(e.target.value)}
+                    className="w-full min-h-12 px-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="edit-ing-unit"
+                    className="block text-xs font-bold text-[#0F2A36] mb-1"
+                  >
+                    Unidad
+                  </label>
+                  <select
+                    id="edit-ing-unit"
+                    value={editIngUnit}
+                    onChange={(e) => setEditIngUnit(e.target.value as Unit)}
+                    className="w-full min-h-12 px-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] text-sm font-semibold"
+                  >
+                    {ALL_UNITS.map((unit) => (
+                      <option key={unit} value={unit}>
+                        {unit}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="edit-ing-min"
+                    className="block text-xs font-bold text-[#0F2A36] mb-1"
+                  >
+                    Stock mínimo ({editIngUnit})
+                  </label>
+                  <input
+                    id="edit-ing-min"
+                    type="text"
+                    inputMode="decimal"
+                    value={editIngMinStock}
+                    onChange={(e) => setEditIngMinStock(e.target.value)}
+                    className="w-full min-h-12 px-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] text-sm tabular-nums"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="edit-ing-cost"
+                    className="block text-xs font-bold text-[#0F2A36] mb-1"
+                  >
+                    Costo unitario (USD)
+                  </label>
+                  <input
+                    id="edit-ing-cost"
+                    type="text"
+                    inputMode="decimal"
+                    value={editIngUnitCost}
+                    onChange={(e) => setEditIngUnitCost(e.target.value)}
+                    placeholder="Opcional"
+                    className="w-full min-h-12 px-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] text-sm tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingIngredient(null)}
+                  className="min-h-12 px-4 rounded-xl border border-[#E5DFD3] text-sm font-bold text-[#0F2A36] cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveEditedIngredient()}
+                  className="min-h-12 px-5 rounded-xl bg-[#0E7490] hover:bg-[#0B5E75] text-white text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Save className="h-4 w-4" aria-hidden="true" />
+                  <span>Guardar cambios</span>
+                </button>
+              </div>
+            </section>
+          )}
+
           {/* Ingredients Table */}
           <section className="bg-white border border-[#E5DFD3] rounded-2xl overflow-hidden">
             <div className="px-5 py-3.5 bg-[#F2EDE4] border-b border-[#E5DFD3]">
@@ -533,6 +704,14 @@ export function InventoryRecipesView() {
                         </td>
                         <td className="py-2.5 px-4 text-right">
                           <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openEditIngredientForm(ing)}
+                              className="min-h-12 px-3 rounded-xl border border-[#0E7490]/35 bg-[#0E7490]/10 hover:bg-[#0E7490]/20 text-xs font-bold text-[#0E7490] inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Pencil className="h-4 w-4" aria-hidden="true" />
+                              <span>Editar</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => openAdjustForm(ing, 'reposicion')}

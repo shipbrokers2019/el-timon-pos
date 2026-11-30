@@ -27,7 +27,12 @@ import type {
   UserProfile,
   VoidDisposition,
 } from '../types/pos';
-import { createEmptyPaymentMethodTotals, createInitialPosState } from './seedData';
+import {
+  DEMO_HISTORY_PREFIX,
+  createEmptyPaymentMethodTotals,
+  createInitialPosState,
+  generateHistoricalDemoData,
+} from './seedData';
 
 export const POS_STORAGE_KEY = 'brisa_pos_state_v1';
 export const POS_OFFLINE_QUEUE_KEY = 'brisa_pos_offline_queue_v1';
@@ -95,6 +100,7 @@ export interface PosRepository {
     meta?: { printedAt?: string; error?: string },
   ): Promise<void>;
   resetDemoData(): Promise<void>;
+  seedHistoricalDemoData(days?: number): Promise<{ ordersAdded: number; daysSeeded: number }>;
 }
 
 interface BroadcastSyncMessage {
@@ -1265,5 +1271,30 @@ export class LocalPosRepository implements PosRepository {
   async resetDemoData(): Promise<void> {
     this.offlineQueue.clear();
     this.commit(createInitialPosState());
+  }
+
+  async seedHistoricalDemoData(
+    days = 60,
+  ): Promise<{ ordersAdded: number; daysSeeded: number }> {
+    const { orders: generatedOrders, shifts: generatedShifts } =
+      generateHistoricalDemoData(this.state, days);
+
+    const preservedOrders = this.state.orders.filter(
+      (order) => !order.id.startsWith(DEMO_HISTORY_PREFIX),
+    );
+    const preservedShifts = this.state.shifts.filter(
+      (shift) => !shift.id.startsWith(DEMO_HISTORY_PREFIX),
+    );
+
+    this.commit({
+      ...this.state,
+      orders: [...generatedOrders, ...preservedOrders],
+      shifts: [...generatedShifts, ...preservedShifts],
+    });
+
+    return {
+      ordersAdded: generatedOrders.length,
+      daysSeeded: days,
+    };
   }
 }

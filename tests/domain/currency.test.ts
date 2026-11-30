@@ -402,8 +402,10 @@ describe('summarizePaymentsByMethod', () => {
     expect(summary).toEqual({
       zelle: { count: 2, totalUsd: 20, totalBs: 900 },
       efectivo_usd: { count: 0, totalUsd: 0, totalBs: 0 },
+      pago_movil: { count: 0, totalUsd: 0, totalBs: 0 },
       debito_punto: { count: 2, totalUsd: 20, totalBs: 900 },
       efectivo_bs: { count: 0, totalUsd: 0, totalBs: 0 },
     });
+    expect(getMethodCurrency('pago_movil')).toBe('VES');
   });
 });

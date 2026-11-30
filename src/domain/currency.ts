@@ -11,6 +11,7 @@ const SETTLEMENT_TOLERANCE_USD = 0.005;
 const PAYMENT_METHODS: readonly PaymentMethod[] = [
   'zelle',
   'efectivo_usd',
+  'pago_movil',
   'debito_punto',
   'efectivo_bs',
 ];
@@ -216,6 +217,7 @@ export function summarizePaymentsByMethod(
   const totals = {
     zelle: { count: 0, totalUsd: 0, totalBs: 0 },
     efectivo_usd: { count: 0, totalUsd: 0, totalBs: 0 },
+    pago_movil: { count: 0, totalUsd: 0, totalBs: 0 },
     debito_punto: { count: 0, totalUsd: 0, totalBs: 0 },
     efectivo_bs: { count: 0, totalUsd: 0, totalBs: 0 },
   } satisfies Record<PaymentMethod, { count: number; totalUsd: number; totalBs: number }>;

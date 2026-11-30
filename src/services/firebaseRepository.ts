@@ -1574,6 +1574,12 @@ export class FirebasePosRepository implements PosRepository {
     }
   }
 
+  async seedHistoricalDemoData(
+    days = 60,
+  ): Promise<{ ordersAdded: number; daysSeeded: number }> {
+    return this.local.seedHistoricalDemoData(days);
+  }
+
   private async commitInChunks(ops: Array<(batch: WriteBatch) => void>): Promise<void> {
     for (let i = 0; i < ops.length; i += 400) {
       const batch = writeBatch(this.db);

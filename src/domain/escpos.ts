@@ -41,6 +41,7 @@ const DOUBLE_DIVIDER_LINE = '='.repeat(TICKET_WIDTH);
 const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   zelle: 'Zelle',
   efectivo_usd: 'Efectivo USD',
+  pago_movil: 'Pago Movil',
   debito_punto: 'Debito / Punto',
   efectivo_bs: 'Efectivo Bs',
 };
@@ -273,11 +274,12 @@ function buildTicketSections(payload: TicketPayload): TicketSections {
       const methods: PaymentMethod[] = [
         'zelle',
         'efectivo_usd',
+        'pago_movil',
         'debito_punto',
         'efectivo_bs',
       ];
       for (const method of methods) {
-        const bucket = shift.totalsByMethod[method];
+        const bucket = shift.totalsByMethod[method] ?? { count: 0, totalUsd: 0, totalBs: 0 };
         const label = `${PAYMENT_METHOD_LABELS[method]} (${bucket.count})`;
         const amounts = `$${roundMoney(bucket.totalUsd).toFixed(2)} / Bs ${roundMoney(bucket.totalBs).toFixed(2)}`;
         bodyLines.push(formatColumns(label, amounts));

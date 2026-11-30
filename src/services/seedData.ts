@@ -1,7 +1,16 @@
+import {
+  calculateOrderBreakdown,
+  createPaymentEntry,
+  roundMoney,
+  summarizePaymentsByMethod,
+} from '../domain/currency';
 import type {
   Ingredient,
   Location,
   MenuItem,
+  Order,
+  OrderItem,
+  PaymentEntry,
   PaymentMethod,
   PosState,
   Shift,
@@ -15,6 +24,7 @@ export function createEmptyPaymentMethodTotals(): Record<
   return {
     zelle: { count: 0, totalUsd: 0, totalBs: 0 },
     efectivo_usd: { count: 0, totalUsd: 0, totalBs: 0 },
+    pago_movil: { count: 0, totalUsd: 0, totalBs: 0 },
     debito_punto: { count: 0, totalUsd: 0, totalBs: 0 },
     efectivo_bs: { count: 0, totalUsd: 0, totalBs: 0 },
   };
@@ -330,4 +340,276 @@ export function createInitialPosState(): PosState {
     printJobs: [],
     nextComandaSeq: 1,
   };
+}
+
+export const DEMO_HISTORY_PREFIX = 'demo-hist-';
+
+function createSeededRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+}
+
+/**
+ * Generates deterministic, realistic historical closed orders and closed shifts
+ * spanning the last `days` calendar days (default 60 = ~2 months) for testing
+ * daily, weekly, and monthly sales reports.
+ */
+export function generateHistoricalDemoData(
+  baseState: PosState,
+  days = 60,
+  now = new Date(),
+): { orders: Order[]; shifts: Shift[] } {
+  const rng = createSeededRng(20261130 + days);
+  const menu = baseState.menu.length > 0 ? baseState.menu : createMenu();
+  const waiters = baseState.users.filter((u) => u.role === 'mesonero');
+  const fallbackWaiters =
+    waiters.length > 0
+      ? waiters
+      : createUsers().filter((u) => u.role === 'mesonero');
+  const mesas = baseState.locations.filter((l) => l.zone === 'mesas');
+  const toldos = baseState.locations.filter((l) => l.zone === 'toldos');
+  const endRate =
+    baseState.settings.exchangeRate > 0 ? baseState.settings.exchangeRate : 52.5;
+  const startRate = roundMoney(Math.max(36, endRate - 4.2));
+
+  const orders: Order[] = [];
+  const shifts: Shift[] = [];
+
+  const totalDays = Math.max(1, Math.floor(days));
+
+  for (let offset = totalDays - 1; offset >= 0; offset -= 1) {
+    const dayDate = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - offset,
+      0,
+      0,
+      0,
+      0,
+    );
+    const dayOfWeek = dayDate.getDay(); // 0=Sun, 5=Fri, 6=Sat
+    const isWeekend = dayOfWeek === 0 || dayOfWeek === 5 || dayOfWeek === 6;
+
+    const progress = totalDays > 1 ? (totalDays - 1 - offset) / (totalDays - 1) : 1;
+    const dayRate = roundMoney(startRate + (endRate - startRate) * progress);
+
+    const dayOrdersCount = isWeekend
+      ? 6 + Math.floor(rng() * 5) // 6..10 orders
+      : 3 + Math.floor(rng() * 3); // 3..5 orders
+
+    const shiftId = `${DEMO_HISTORY_PREFIX}shift-${offset}`;
+    const dayOrders: Order[] = [];
+
+    for (let i = 0; i < dayOrdersCount; i += 1) {
+      const hour = 11 + Math.floor(rng() * 9); // 11:00..19:59
+      const minute = Math.floor(rng() * 50);
+      const openedAtDate = new Date(
+        dayDate.getFullYear(),
+        dayDate.getMonth(),
+        dayDate.getDate(),
+        hour,
+        minute,
+        0,
+      );
+      const closedAtDate = new Date(
+        openedAtDate.getTime() + (25 + Math.floor(rng() * 40)) * 60_000,
+      );
+
+      // Avoid generating future orders on today's date
+      if (offset === 0 && closedAtDate.getTime() > now.getTime()) {
+        closedAtDate.setTime(Math.max(dayDate.getTime() + 60_000, now.getTime() - (i + 1) * 300_000));
+        openedAtDate.setTime(Math.max(dayDate.getTime(), closedAtDate.getTime() - 1800_000));
+      }
+
+      const useToldo = rng() < (isWeekend ? 0.62 : 0.45);
+      const pool = useToldo && toldos.length > 0 ? toldos : mesas;
+      const location = pool[Math.floor(rng() * pool.length)];
+      const waiter = fallbackWaiters[Math.floor(rng() * fallbackWaiters.length)];
+
+      const itemCount = 2 + Math.floor(rng() * 4); // 2..5 line items
+      const chosenIds = new Set<string>();
+      const orderItems: OrderItem[] = [];
+      const orderId = `${DEMO_HISTORY_PREFIX}ord-${offset}-${i}`;
+
+      for (let k = 0; k < itemCount; k += 1) {
+        const candidate = menu[Math.floor(rng() * menu.length)];
+        if (chosenIds.has(candidate.id)) {
+          continue;
+        }
+        chosenIds.add(candidate.id);
+        const qty =
+          candidate.category === 'Bebidas'
+            ? 1 + Math.floor(rng() * 4)
+            : 1 + Math.floor(rng() * 2);
+        orderItems.push({
+          id: `${orderId}-item-${k}`,
+          menuItemId: candidate.id,
+          name: candidate.name,
+          quantity: qty,
+          unitPriceUsd: candidate.priceUsd,
+          notes: '',
+          sendsToKitchen: candidate.sendsToKitchen,
+          comandaId: `${orderId}-cmd`,
+        });
+      }
+
+      if (orderItems.length === 0) {
+        const fallbackItem = menu[0];
+        orderItems.push({
+          id: `${orderId}-item-0`,
+          menuItemId: fallbackItem.id,
+          name: fallbackItem.name,
+          quantity: 1,
+          unitPriceUsd: fallbackItem.priceUsd,
+          notes: '',
+          sendsToKitchen: fallbackItem.sendsToKitchen,
+          comandaId: `${orderId}-cmd`,
+        });
+      }
+
+      const breakdown = calculateOrderBreakdown(orderItems, dayRate);
+      const closedIso = closedAtDate.toISOString();
+      const payments: PaymentEntry[] = [];
+
+      const payRoll = rng();
+      if (payRoll < 0.22) {
+        // Mixed payment: ~50% Zelle + remainder Pago Móvil
+        const zelleUsd = roundMoney(breakdown.totalUsd * 0.5);
+        const remainingBs = roundMoney((breakdown.totalUsd - zelleUsd) * dayRate);
+        payments.push(
+          createPaymentEntry({
+            id: `${orderId}-pay-1`,
+            method: 'zelle',
+            amountNative: zelleUsd,
+            exchangeRate: dayRate,
+            reference: `ZL-${offset}${i}`,
+            paidAt: closedIso,
+          }),
+          createPaymentEntry({
+            id: `${orderId}-pay-2`,
+            method: 'pago_movil',
+            amountNative: remainingBs,
+            exchangeRate: dayRate,
+            reference: `PM-${offset}${i}`,
+            paidAt: closedIso,
+          }),
+        );
+      } else if (payRoll < 0.40) {
+        payments.push(
+          createPaymentEntry({
+            id: `${orderId}-pay-1`,
+            method: 'pago_movil',
+            amountNative: breakdown.totalBs,
+            exchangeRate: dayRate,
+            reference: `PM-${offset}${i}`,
+            paidAt: closedIso,
+          }),
+        );
+      } else if (payRoll < 0.58) {
+        payments.push(
+          createPaymentEntry({
+            id: `${orderId}-pay-1`,
+            method: 'zelle',
+            amountNative: breakdown.totalUsd,
+            exchangeRate: dayRate,
+            reference: `ZL-${offset}${i}`,
+            paidAt: closedIso,
+          }),
+        );
+      } else if (payRoll < 0.76) {
+        payments.push(
+          createPaymentEntry({
+            id: `${orderId}-pay-1`,
+            method: 'efectivo_usd',
+            amountNative: breakdown.totalUsd,
+            exchangeRate: dayRate,
+            paidAt: closedIso,
+          }),
+        );
+      } else if (payRoll < 0.90) {
+        payments.push(
+          createPaymentEntry({
+            id: `${orderId}-pay-1`,
+            method: 'debito_punto',
+            amountNative: breakdown.totalBs,
+            exchangeRate: dayRate,
+            paidAt: closedIso,
+          }),
+        );
+      } else {
+        payments.push(
+          createPaymentEntry({
+            id: `${orderId}-pay-1`,
+            method: 'efectivo_bs',
+            amountNative: breakdown.totalBs,
+            exchangeRate: dayRate,
+            paidAt: closedIso,
+          }),
+        );
+      }
+
+      const order: Order = {
+        id: orderId,
+        locationId: location.id,
+        locationLabel: location.label,
+        zone: location.zone,
+        waiterId: waiter.id,
+        waiterName: waiter.name,
+        shiftId,
+        status: 'cerrada',
+        items: orderItems,
+        subtotalUsd: breakdown.subtotalUsd,
+        ivaRate: breakdown.ivaRate,
+        ivaUsd: breakdown.ivaUsd,
+        ivaBs: breakdown.ivaBs,
+        totalUsd: breakdown.totalUsd,
+        totalBs: breakdown.totalBs,
+        exchangeRate: dayRate,
+        payments,
+        openedAt: openedAtDate.toISOString(),
+        closedAt: closedIso,
+      };
+
+      dayOrders.push(order);
+      orders.push(order);
+    }
+
+    // Create closed historical shift for past days (keep today's active shift untouched)
+    if (offset > 0 && dayOrders.length > 0) {
+      const openShiftTime = new Date(
+        dayDate.getFullYear(),
+        dayDate.getMonth(),
+        dayDate.getDate(),
+        10,
+        0,
+        0,
+      );
+      const closeShiftTime = new Date(
+        dayDate.getFullYear(),
+        dayDate.getMonth(),
+        dayDate.getDate(),
+        21,
+        30,
+        0,
+      );
+      shifts.push({
+        id: shiftId,
+        openedAt: openShiftTime.toISOString(),
+        openedBy: 'user-admin',
+        closedAt: closeShiftTime.toISOString(),
+        closedBy: 'user-admin',
+        status: 'cerrado',
+        notes: 'Datos de prueba históricos',
+        totalSalesUsd: roundMoney(dayOrders.reduce((s, o) => s + o.totalUsd, 0)),
+        totalSalesBs: roundMoney(dayOrders.reduce((s, o) => s + o.totalBs, 0)),
+        ordersCount: dayOrders.length,
+        totalsByMethod: summarizePaymentsByMethod(dayOrders),
+      });
+    }
+  }
+
+  return { orders, shifts };
 }

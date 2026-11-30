@@ -87,6 +87,9 @@ export interface PosContextValue {
   createTestPrintJob: () => Promise<PrintJob>;
   reprintJob: (job: PrintJob) => Promise<void>;
   resetDemoData: () => Promise<void>;
+  seedHistoricalDemoData: (
+    days?: number,
+  ) => Promise<{ ordersAdded: number; daysSeeded: number }>;
 }
 
 const PosContext = createContext<PosContextValue | null>(null);
@@ -652,6 +655,7 @@ export function PosProvider({
     createTestPrintJob,
     reprintJob,
     resetDemoData: () => repo.resetDemoData(),
+    seedHistoricalDemoData: (days) => repo.seedHistoricalDemoData(days),
   };
 
   return <PosContext.Provider value={value}>{children}</PosContext.Provider>;

@@ -40,6 +40,12 @@ const METHOD_META: ReadonlyArray<{
     needsReference: false,
   },
   {
+    method: 'pago_movil',
+    label: 'Pago Móvil',
+    currencyLabel: 'Bs',
+    needsReference: true,
+  },
+  {
     method: 'debito_punto',
     label: 'Tarjeta de débito / Punto de venta',
     currencyLabel: 'Bs',
@@ -56,6 +62,7 @@ const METHOD_META: ReadonlyArray<{
 const METHOD_LABEL_MAP: Record<PaymentMethod, string> = {
   zelle: 'Zelle',
   efectivo_usd: 'Dólares en efectivo',
+  pago_movil: 'Pago Móvil',
   debito_punto: 'Tarjeta de débito / Punto de venta',
   efectivo_bs: 'Bolívares en efectivo',
 };
@@ -63,6 +70,7 @@ const METHOD_LABEL_MAP: Record<PaymentMethod, string> = {
 function renderMethodIcon(method: PaymentMethod) {
   switch (method) {
     case 'zelle':
+    case 'pago_movil':
       return <Smartphone className="h-4 w-4 shrink-0" aria-hidden="true" />;
     case 'debito_punto':
       return <CreditCard className="h-4 w-4 shrink-0" aria-hidden="true" />;

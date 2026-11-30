@@ -88,7 +88,12 @@ export interface Comanda {
   voidReason?: string;
 }
 
-export type PaymentMethod = 'zelle' | 'efectivo_usd' | 'debito_punto' | 'efectivo_bs';
+export type PaymentMethod =
+  | 'zelle'
+  | 'efectivo_usd'
+  | 'pago_movil'
+  | 'debito_punto'
+  | 'efectivo_bs';
 
 export type PaymentCurrency = 'USD' | 'VES';
 

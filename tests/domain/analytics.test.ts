@@ -330,6 +330,7 @@ describe('computeAnalytics', () => {
     expect(report.byPaymentMethod).toEqual({
       zelle: { count: 1, totalUsd: 26, totalBs: 1040 },
       efectivo_usd: { count: 1, totalUsd: 30, totalBs: 1500 },
+      pago_movil: { count: 0, totalUsd: 0, totalBs: 0 },
       debito_punto: { count: 1, totalUsd: 20, totalBs: 800 },
       efectivo_bs: { count: 1, totalUsd: 5, totalBs: 250 },
     });
@@ -520,6 +521,6 @@ describe('computeSalesPeriodReport & salesReportExport', () => {
     expect(html).toContain('Reporte de Ventas (Mensual)');
     expect(html).toContain('Octubre 2026');
     expect(html).toContain('$214.00');
-    expect(html).toContain('Bs 10700.00');
+    expect(html).toContain('Bs 2,000.00');
   });
 });

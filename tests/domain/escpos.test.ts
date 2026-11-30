@@ -87,6 +87,7 @@ const sampleShift: Shift = {
   totalsByMethod: {
     zelle: { count: 2, totalUsd: 60, totalBs: 2700 },
     efectivo_usd: { count: 1, totalUsd: 40, totalBs: 1800 },
+    pago_movil: { count: 0, totalUsd: 0, totalBs: 0 },
     debito_punto: { count: 1, totalUsd: 30, totalBs: 1350 },
     efectivo_bs: { count: 1, totalUsd: 20, totalBs: 900 },
   },

@@ -15,6 +15,7 @@ import type { PaymentMethod, PrintJob, Shift } from '../../types/pos';
 const PAYMENT_METHOD_ROWS: ReadonlyArray<{ method: PaymentMethod; label: string }> = [
   { method: 'zelle', label: 'Zelle' },
   { method: 'efectivo_usd', label: 'Dólares en efectivo' },
+  { method: 'pago_movil', label: 'Pago Móvil' },
   { method: 'debito_punto', label: 'Débito / Punto de venta' },
   { method: 'efectivo_bs', label: 'Bolívares en efectivo' },
 ];

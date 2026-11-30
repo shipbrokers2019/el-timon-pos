@@ -27,7 +27,33 @@ function money(val: number): string {
   return val.toFixed(2);
 }
 
+function formatMoneyDisplay(val: number): string {
+  return val.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function getCurrencyGroupTotals(row: SalesPeriodTotals): {
+  divisasUsd: number;
+  bolivaresUsd: number;
+  bolivaresBs: number;
+} {
+  const divisasUsd =
+    row.byPaymentMethod.zelle.totalUsd + row.byPaymentMethod.efectivo_usd.totalUsd;
+  const bolivaresUsd =
+    row.byPaymentMethod.pago_movil.totalUsd +
+    row.byPaymentMethod.debito_punto.totalUsd +
+    row.byPaymentMethod.efectivo_bs.totalUsd;
+  const bolivaresBs =
+    row.byPaymentMethod.pago_movil.totalBs +
+    row.byPaymentMethod.debito_punto.totalBs +
+    row.byPaymentMethod.efectivo_bs.totalBs;
+  return { divisasUsd, bolivaresUsd, bolivaresBs };
+}
+
 function buildCsvRow(label: string, row: SalesPeriodTotals): string {
+  const groups = getCurrencyGroupTotals(row);
   const cells = [
     label,
     row.ordersCount,
@@ -39,10 +65,11 @@ function buildCsvRow(label: string, row: SalesPeriodTotals): string {
     money(row.averageTicketUsd),
     money(row.byPaymentMethod.zelle.totalUsd),
     money(row.byPaymentMethod.efectivo_usd.totalUsd),
-    money(row.byPaymentMethod.debito_punto.totalUsd),
+    money(groups.divisasUsd),
+    money(row.byPaymentMethod.pago_movil.totalBs),
     money(row.byPaymentMethod.debito_punto.totalBs),
-    money(row.byPaymentMethod.efectivo_bs.totalUsd),
     money(row.byPaymentMethod.efectivo_bs.totalBs),
+    money(groups.bolivaresBs),
   ];
   return cells.map(escapeCsvCell).join(',');
 }
@@ -70,10 +97,11 @@ export function buildSalesReportCsv(
       'Ticket Promedio USD',
       'Zelle USD',
       'Efectivo USD',
-      'Débito/Punto USD',
+      'Total Divisas USD',
+      'Pago Móvil Bs',
       'Débito/Punto Bs',
-      'Efectivo Bs (eq. USD)',
       'Efectivo Bs',
+      'Total Bolívares Bs',
     ]
       .map(escapeCsvCell)
       .join(','),
@@ -100,24 +128,21 @@ export function buildSalesReportPrintHtml(
   });
 
   const rowsHtml = report.rows
-    .map(
-      (row) => `
+    .map((row) => {
+      const g = getCurrencyGroupTotals(row);
+      return `
       <tr>
         <td><strong>${escapeHtml(row.label)}</strong></td>
         <td class="num">${row.ordersCount}</td>
-        <td class="num">$${money(row.subtotalUsd)}</td>
-        <td class="num">$${money(row.ivaUsd)}</td>
-        <td class="num"><strong>$${money(row.totalUsd)}</strong></td>
-        <td class="num">Bs ${money(row.totalBs)}</td>
-        <td class="num">$${money(row.byPaymentMethod.zelle.totalUsd)}</td>
-        <td class="num">$${money(row.byPaymentMethod.efectivo_usd.totalUsd)}</td>
-        <td class="num">$${money(row.byPaymentMethod.debito_punto.totalUsd)}</td>
-        <td class="num">Bs ${money(row.byPaymentMethod.efectivo_bs.totalBs)}</td>
-      </tr>`,
-    )
+        <td class="num"><strong>$${formatMoneyDisplay(row.totalUsd)}</strong></td>
+        <td class="num usd">$${formatMoneyDisplay(g.divisasUsd)}</td>
+        <td class="num ves">Bs ${formatMoneyDisplay(g.bolivaresBs)}</td>
+      </tr>`;
+    })
     .join('');
 
   const t = report.totals;
+  const tg = getCurrencyGroupTotals(t);
 
   return `<!doctype html>
 <html lang="es">
@@ -126,22 +151,28 @@ export function buildSalesReportPrintHtml(
   <title>${escapeHtml(title)}</title>
   <style>
     * { box-sizing: border-box; }
-    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color: #0F2A36; margin: 24px; }
-    header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0E7490; padding-bottom: 12px; margin-bottom: 16px; }
-    h1 { margin: 0 0 4px; font-size: 20px; }
-    .meta { font-size: 12px; color: #475569; }
-    .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }
-    .kpi { border: 1px solid #CBD5E1; border-radius: 8px; padding: 10px 12px; background: #F8FAFC; }
-    .kpi-label { font-size: 11px; color: #475569; text-transform: uppercase; letter-spacing: 0.03em; }
-    .kpi-value { font-size: 18px; font-weight: 800; margin-top: 2px; }
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color: #0F2A36; margin: 20px; }
+    header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0E7490; padding-bottom: 10px; margin-bottom: 16px; }
+    h1 { margin: 0 0 4px; font-size: 18px; }
+    h2 { margin: 18px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; color: #0F2A36; }
+    .meta { font-size: 11px; color: #475569; }
+    .summary-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 16px; }
+    .card { border: 1px solid #CBD5E1; border-radius: 8px; padding: 10px 12px; background: #F8FAFC; }
+    .card-title { font-size: 10px; font-weight: 700; color: #475569; text-transform: uppercase; letter-spacing: 0.04em; }
+    .card-main { font-size: 18px; font-weight: 800; margin: 4px 0 2px; color: #0F2A36; font-variant-numeric: tabular-nums; }
+    .card-detail { font-size: 11px; color: #475569; }
     table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    th, td { border: 1px solid #CBD5E1; padding: 6px 8px; text-align: left; }
-    thead th { background: #F1F5F9; font-weight: 700; }
+    th, td { border: 1px solid #CBD5E1; padding: 7px 10px; text-align: left; }
+    thead th { background: #F1F5F9; font-weight: 700; color: #334155; }
+    tbody tr:nth-child(even) { background: #FAFAFA; }
     tfoot td { background: #E0F2FE; font-weight: 800; }
     .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .usd { color: #0E7490; font-weight: 700; }
+    .ves { color: #047857; font-weight: 700; }
+    .section-block { break-inside: avoid; page-break-inside: avoid; }
     @media print {
       body { margin: 0; }
-      @page { size: landscape; margin: 12mm; }
+      @page { size: portrait; margin: 14mm; }
     }
   </style>
 </head>
@@ -149,43 +180,38 @@ export function buildSalesReportPrintHtml(
   <header>
     <div>
       <h1>${escapeHtml(restaurantName)} — Reporte de Ventas (${escapeHtml(GRANULARITY_TITLES[report.granularity])})</h1>
-      <div class="meta">Rango: ${escapeHtml(rangeLabel)}</div>
+      <div class="meta">Rango: ${escapeHtml(rangeLabel)} · Montos registrados según tasa del día de cobro</div>
     </div>
     <div class="meta">Generado: ${escapeHtml(generatedAt)}</div>
   </header>
 
-  <section class="kpis">
-    <div class="kpi">
-      <div class="kpi-label">Total USD</div>
-      <div class="kpi-value">$${money(t.totalUsd)}</div>
+  <section class="summary-grid">
+    <div class="card">
+      <div class="card-title">Total Ventas (${t.ordersCount} cuentas)</div>
+      <div class="card-main">$${formatMoneyDisplay(t.totalUsd)}</div>
+      <div class="card-detail">Subtotal $${formatMoneyDisplay(t.subtotalUsd)} · IVA $${formatMoneyDisplay(t.ivaUsd)}</div>
     </div>
-    <div class="kpi">
-      <div class="kpi-label">Total Bs</div>
-      <div class="kpi-value">Bs ${money(t.totalBs)}</div>
+    <div class="card">
+      <div class="card-title" style="color:#0E7490;">Cobrado en Divisas (USD)</div>
+      <div class="card-main" style="color:#0E7490;">$${formatMoneyDisplay(tg.divisasUsd)}</div>
+      <div class="card-detail">Zelle + Dólares en efectivo</div>
     </div>
-    <div class="kpi">
-      <div class="kpi-label">IVA Acumulado</div>
-      <div class="kpi-value">$${money(t.ivaUsd)}</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">Cuentas cerradas</div>
-      <div class="kpi-value">${t.ordersCount}</div>
+    <div class="card">
+      <div class="card-title" style="color:#047857;">Cobrado en Bolívares (VES)</div>
+      <div class="card-main" style="color:#047857;">Bs ${formatMoneyDisplay(tg.bolivaresBs)}</div>
+      <div class="card-detail">Pago Móvil + Punto + Efectivo Bs</div>
     </div>
   </section>
 
+  <h2>1. Resumen por período</h2>
   <table>
     <thead>
       <tr>
         <th>Período</th>
         <th class="num">Cuentas</th>
-        <th class="num">Subtotal USD</th>
-        <th class="num">IVA USD</th>
         <th class="num">Total USD</th>
-        <th class="num">Total Bs</th>
-        <th class="num">Zelle</th>
-        <th class="num">Efec. USD</th>
-        <th class="num">Débito/Punto</th>
-        <th class="num">Efec. Bs</th>
+        <th class="num" style="color:#0E7490;">Divisas (USD)</th>
+        <th class="num" style="color:#047857;">Bolívares (Bs)</th>
       </tr>
     </thead>
     <tbody>
@@ -195,17 +221,62 @@ export function buildSalesReportPrintHtml(
       <tr>
         <td>TOTAL</td>
         <td class="num">${t.ordersCount}</td>
-        <td class="num">$${money(t.subtotalUsd)}</td>
-        <td class="num">$${money(t.ivaUsd)}</td>
-        <td class="num">$${money(t.totalUsd)}</td>
-        <td class="num">Bs ${money(t.totalBs)}</td>
-        <td class="num">$${money(t.byPaymentMethod.zelle.totalUsd)}</td>
-        <td class="num">$${money(t.byPaymentMethod.efectivo_usd.totalUsd)}</td>
-        <td class="num">$${money(t.byPaymentMethod.debito_punto.totalUsd)}</td>
-        <td class="num">Bs ${money(t.byPaymentMethod.efectivo_bs.totalBs)}</td>
+        <td class="num">$${formatMoneyDisplay(t.totalUsd)}</td>
+        <td class="num usd">$${formatMoneyDisplay(tg.divisasUsd)}</td>
+        <td class="num ves">Bs ${formatMoneyDisplay(tg.bolivaresBs)}</td>
       </tr>
     </tfoot>
   </table>
+
+  <div class="section-block">
+    <h2>2. Cuadre por método de pago</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Método de pago</th>
+          <th class="num">Operaciones</th>
+          <th class="num">Monto cobrado</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Zelle</td>
+          <td class="num">${t.byPaymentMethod.zelle.count}</td>
+          <td class="num usd">$${formatMoneyDisplay(t.byPaymentMethod.zelle.totalUsd)}</td>
+        </tr>
+        <tr>
+          <td>Dólares en efectivo</td>
+          <td class="num">${t.byPaymentMethod.efectivo_usd.count}</td>
+          <td class="num usd">$${formatMoneyDisplay(t.byPaymentMethod.efectivo_usd.totalUsd)}</td>
+        </tr>
+        <tr>
+          <td>Pago Móvil</td>
+          <td class="num">${t.byPaymentMethod.pago_movil.count}</td>
+          <td class="num ves">Bs ${formatMoneyDisplay(t.byPaymentMethod.pago_movil.totalBs)}</td>
+        </tr>
+        <tr>
+          <td>Débito / Punto de venta</td>
+          <td class="num">${t.byPaymentMethod.debito_punto.count}</td>
+          <td class="num ves">Bs ${formatMoneyDisplay(t.byPaymentMethod.debito_punto.totalBs)}</td>
+        </tr>
+        <tr>
+          <td>Bolívares en efectivo</td>
+          <td class="num">${t.byPaymentMethod.efectivo_bs.count}</td>
+          <td class="num ves">Bs ${formatMoneyDisplay(t.byPaymentMethod.efectivo_bs.totalBs)}</td>
+        </tr>
+      </tbody>
+      <tfoot>
+        <tr>
+          <td colspan="2">Total Divisas (USD)</td>
+          <td class="num usd">$${formatMoneyDisplay(tg.divisasUsd)}</td>
+        </tr>
+        <tr>
+          <td colspan="2">Total Bolívares (VES)</td>
+          <td class="num ves">Bs ${formatMoneyDisplay(tg.bolivaresBs)}</td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
 </body>
 </html>`;
 }
@@ -232,14 +303,51 @@ export function triggerCsvDownload(csvContent: string, filename: string): void {
 }
 
 export function openPrintableSalesReport(html: string): boolean {
-  const printWindow = window.open('', '_blank', 'noopener,noreferrer,width=1024,height=768');
-  if (!printWindow) {
+  if (typeof document === 'undefined') {
     return false;
   }
-  printWindow.document.open();
-  printWindow.document.write(html);
-  printWindow.document.close();
-  printWindow.focus();
-  printWindow.print();
+
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  iframe.style.visibility = 'hidden';
+
+  document.body.appendChild(iframe);
+
+  const frameDoc = iframe.contentDocument ?? iframe.contentWindow?.document;
+  const frameWin = iframe.contentWindow;
+  if (!frameDoc || !frameWin) {
+    iframe.remove();
+    return false;
+  }
+
+  frameDoc.open();
+  frameDoc.write(html);
+  frameDoc.close();
+
+  const cleanup = () => {
+    if (iframe.parentNode) {
+      iframe.parentNode.removeChild(iframe);
+    }
+  };
+
+  frameWin.addEventListener('afterprint', cleanup, { once: true });
+
+  setTimeout(() => {
+    try {
+      frameWin.focus();
+      frameWin.print();
+    } catch {
+      cleanup();
+    }
+  }, 150);
+
+  // Fallback cleanup if afterprint does not fire
+  setTimeout(cleanup, 60_000);
   return true;
 }

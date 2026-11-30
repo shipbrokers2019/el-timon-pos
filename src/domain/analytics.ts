@@ -66,6 +66,7 @@ export type ReportGranularity = 'day' | 'week' | 'month';
 
 export interface SalesPeriodTotals {
   ordersCount: number;
+  exchangeRateAvg: number;
   subtotalUsd: number;
   ivaUsd: number;
   ivaBs: number;
@@ -396,6 +397,12 @@ function aggregateOrdersToTotals(orders: Order[]): SalesPeriodTotals {
   const ordersCount = orders.length;
   const totalUsd = roundMoney(totalUsdRaw);
   const totalBs = roundMoney(totalBsRaw);
+  const exchangeRateAvg =
+    totalUsd > 0
+      ? roundMoney(totalBs / totalUsd)
+      : ordersCount > 0
+        ? roundMoney(orders.reduce((s, o) => s + o.exchangeRate, 0) / ordersCount)
+        : 0;
   const subtotalUsd = roundMoney(subtotalUsdRaw);
   const ivaUsd = roundMoney(ivaUsdRaw);
   const ivaBs = roundMoney(ivaBsRaw);
@@ -404,6 +411,7 @@ function aggregateOrdersToTotals(orders: Order[]): SalesPeriodTotals {
 
   return {
     ordersCount,
+    exchangeRateAvg,
     subtotalUsd,
     ivaUsd,
     ivaBs,
