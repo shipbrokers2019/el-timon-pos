@@ -62,6 +62,32 @@ export interface AnalyticsReport {
   ingredientUsage: IngredientUsageStat[];
 }
 
+export type ReportGranularity = 'day' | 'week' | 'month';
+
+export interface SalesPeriodTotals {
+  ordersCount: number;
+  subtotalUsd: number;
+  ivaUsd: number;
+  ivaBs: number;
+  totalUsd: number;
+  totalBs: number;
+  averageTicketUsd: number;
+  byPaymentMethod: Record<PaymentMethod, { count: number; totalUsd: number; totalBs: number }>;
+}
+
+export interface SalesPeriodRow extends SalesPeriodTotals {
+  key: string;
+  label: string;
+}
+
+export interface SalesPeriodReport {
+  granularity: ReportGranularity;
+  fromIso: string;
+  toIso: string;
+  rows: SalesPeriodRow[];
+  totals: SalesPeriodTotals;
+}
+
 function roundQuantity(value: number): number {
   return Math.round((value + 1e-9) * 1000) / 1000;
 }
@@ -273,5 +299,168 @@ export function computeAnalytics(
     byPaymentMethod,
     byWaiter,
     ingredientUsage,
+  };
+}
+
+const SPANISH_MONTHS = [
+  'Enero',
+  'Febrero',
+  'Marzo',
+  'Abril',
+  'Mayo',
+  'Junio',
+  'Julio',
+  'Agosto',
+  'Septiembre',
+  'Octubre',
+  'Noviembre',
+  'Diciembre',
+] as const;
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function getPeriodBucket(
+  date: Date,
+  granularity: ReportGranularity,
+): { key: string; label: string } {
+  const year = date.getFullYear();
+  const month = date.getMonth();
+  const day = date.getDate();
+
+  if (granularity === 'day') {
+    const key = `${year}-${pad2(month + 1)}-${pad2(day)}`;
+    const label = `${pad2(day)}/${pad2(month + 1)}/${year}`;
+    return { key, label };
+  }
+
+  if (granularity === 'week') {
+    // Monday-based calendar week (Mon–Sun)
+    const dayOfWeek = date.getDay();
+    const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+    const monday = new Date(year, month, day + diffToMonday);
+    const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
+    const key = `${monday.getFullYear()}-${pad2(monday.getMonth() + 1)}-${pad2(monday.getDate())}`;
+    const label = `${pad2(monday.getDate())}/${pad2(monday.getMonth() + 1)} – ${pad2(sunday.getDate())}/${pad2(sunday.getMonth() + 1)}/${sunday.getFullYear()}`;
+    return { key, label };
+  }
+
+  // granularity === 'month'
+  const key = `${year}-${pad2(month + 1)}`;
+  const label = `${SPANISH_MONTHS[month]} ${year}`;
+  return { key, label };
+}
+
+function extractOrderTaxBreakdown(order: Order): {
+  subtotalUsd: number;
+  ivaUsd: number;
+  ivaBs: number;
+} {
+  if (order.subtotalUsd !== undefined && order.ivaUsd !== undefined) {
+    const ivaBs =
+      order.ivaBs !== undefined
+        ? order.ivaBs
+        : order.exchangeRate > 0
+          ? roundMoney(order.ivaUsd * order.exchangeRate)
+          : 0;
+    return {
+      subtotalUsd: order.subtotalUsd,
+      ivaUsd: order.ivaUsd,
+      ivaBs,
+    };
+  }
+  return {
+    subtotalUsd: order.totalUsd,
+    ivaUsd: 0,
+    ivaBs: 0,
+  };
+}
+
+function aggregateOrdersToTotals(orders: Order[]): SalesPeriodTotals {
+  let subtotalUsdRaw = 0;
+  let ivaUsdRaw = 0;
+  let ivaBsRaw = 0;
+  let totalUsdRaw = 0;
+  let totalBsRaw = 0;
+
+  for (const order of orders) {
+    const tax = extractOrderTaxBreakdown(order);
+    subtotalUsdRaw += tax.subtotalUsd;
+    ivaUsdRaw += tax.ivaUsd;
+    ivaBsRaw += tax.ivaBs;
+    totalUsdRaw += order.totalUsd;
+    totalBsRaw += order.totalBs;
+  }
+
+  const ordersCount = orders.length;
+  const totalUsd = roundMoney(totalUsdRaw);
+  const totalBs = roundMoney(totalBsRaw);
+  const subtotalUsd = roundMoney(subtotalUsdRaw);
+  const ivaUsd = roundMoney(ivaUsdRaw);
+  const ivaBs = roundMoney(ivaBsRaw);
+  const averageTicketUsd = ordersCount > 0 ? roundMoney(totalUsd / ordersCount) : 0;
+  const byPaymentMethod = summarizePaymentsByMethod(orders);
+
+  return {
+    ordersCount,
+    subtotalUsd,
+    ivaUsd,
+    ivaBs,
+    totalUsd,
+    totalBs,
+    averageTicketUsd,
+    byPaymentMethod,
+  };
+}
+
+/**
+ * Computes a chronological sales report grouped by day, week, or month
+ * over an inclusive ISO date range, including IVA and payment method breakdowns.
+ */
+export function computeSalesPeriodReport(
+  orders: Order[],
+  range: { fromIso: string; toIso: string },
+  granularity: ReportGranularity,
+): SalesPeriodReport {
+  const fromMs = Date.parse(range.fromIso);
+  const toMs = Date.parse(range.toIso);
+
+  const closedOrders = orders.filter(
+    (order) => order.status === 'cerrada' && isWithinRange(order.closedAt, fromMs, toMs),
+  );
+
+  const bucketMap = new Map<string, { label: string; orders: Order[] }>();
+
+  for (const order of closedOrders) {
+    if (!order.closedAt) {
+      continue;
+    }
+    const closedDate = new Date(order.closedAt);
+    const { key, label } = getPeriodBucket(closedDate, granularity);
+    const existing = bucketMap.get(key);
+    if (existing) {
+      existing.orders.push(order);
+    } else {
+      bucketMap.set(key, { label, orders: [order] });
+    }
+  }
+
+  const rows: SalesPeriodRow[] = Array.from(bucketMap.entries())
+    .sort(([keyA], [keyB]) => keyA.localeCompare(keyB))
+    .map(([key, bucket]) => ({
+      key,
+      label: bucket.label,
+      ...aggregateOrdersToTotals(bucket.orders),
+    }));
+
+  const totals = aggregateOrdersToTotals(closedOrders);
+
+  return {
+    granularity,
+    fromIso: range.fromIso,
+    toIso: range.toIso,
+    rows,
+    totals,
   };
 }

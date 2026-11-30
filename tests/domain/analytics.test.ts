@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { computeAnalytics } from '../../src/domain/analytics';
+import { computeAnalytics, computeSalesPeriodReport } from '../../src/domain/analytics';
 import { createPaymentEntry } from '../../src/domain/currency';
+import {
+  buildSalesReportCsv,
+  buildSalesReportFilename,
+  buildSalesReportPrintHtml,
+} from '../../src/domain/salesReportExport';
 import type {
   Ingredient,
   InventoryMovement,
@@ -356,5 +361,165 @@ describe('computeAnalytics', () => {
         needsRestock: false,
       },
     ]);
+  });
+});
+
+describe('computeSalesPeriodReport & salesReportExport', () => {
+  const multiDateOrders: Order[] = [
+    // Oct 28, 2026 (Wed, week of Oct 26 - Nov 1)
+    {
+      id: 'ord-oct-1',
+      locationId: 'mesa-1',
+      locationLabel: 'Mesa 1',
+      zone: 'mesas',
+      waiterId: 'u-1',
+      waiterName: 'Carlos',
+      shiftId: 's-1',
+      status: 'cerrada',
+      items: [],
+      subtotalUsd: 50,
+      ivaRate: 0.16,
+      ivaUsd: 8,
+      ivaBs: 400,
+      totalUsd: 58,
+      totalBs: 2900,
+      exchangeRate: 50,
+      payments: [
+        createPaymentEntry({
+          id: 'p-oct-1',
+          method: 'zelle',
+          amountNative: 58,
+          exchangeRate: 50,
+          paidAt: localIso(2026, 10, 28, 14, 0),
+        }),
+      ],
+      openedAt: localIso(2026, 10, 28, 13, 0),
+      closedAt: localIso(2026, 10, 28, 14, 0),
+    },
+    // Nov 25, 2026 (Wed, week of Nov 23 - Nov 29)
+    {
+      id: 'ord-nov-1',
+      locationId: 'toldo-3',
+      locationLabel: 'Toldo 3',
+      zone: 'toldos',
+      waiterId: 'u-2',
+      waiterName: 'Maria',
+      shiftId: 's-2',
+      status: 'cerrada',
+      items: [],
+      subtotalUsd: 100,
+      ivaRate: 0.16,
+      ivaUsd: 16,
+      ivaBs: 800,
+      totalUsd: 116,
+      totalBs: 5800,
+      exchangeRate: 50,
+      payments: [
+        createPaymentEntry({
+          id: 'p-nov-1',
+          method: 'efectivo_usd',
+          amountNative: 116,
+          exchangeRate: 50,
+          paidAt: localIso(2026, 11, 25, 15, 0),
+        }),
+      ],
+      openedAt: localIso(2026, 11, 25, 14, 0),
+      closedAt: localIso(2026, 11, 25, 15, 0),
+    },
+    // Nov 26, 2026 (Thu, same week of Nov 23 - Nov 29; legacy order without explicit IVA)
+    {
+      id: 'ord-nov-2',
+      locationId: 'mesa-2',
+      locationLabel: 'Mesa 2',
+      zone: 'mesas',
+      waiterId: 'u-1',
+      waiterName: 'Carlos',
+      shiftId: 's-3',
+      status: 'cerrada',
+      items: [],
+      totalUsd: 40,
+      totalBs: 2000,
+      exchangeRate: 50,
+      payments: [
+        createPaymentEntry({
+          id: 'p-nov-2',
+          method: 'efectivo_bs',
+          amountNative: 2000,
+          exchangeRate: 50,
+          paidAt: localIso(2026, 11, 26, 16, 0),
+        }),
+      ],
+      openedAt: localIso(2026, 11, 26, 15, 0),
+      closedAt: localIso(2026, 11, 26, 16, 0),
+    },
+    // Open order should be excluded
+    {
+      id: 'ord-nov-open',
+      locationId: 'mesa-4',
+      locationLabel: 'Mesa 4',
+      zone: 'mesas',
+      waiterId: 'u-1',
+      waiterName: 'Carlos',
+      shiftId: 's-3',
+      status: 'abierta',
+      items: [],
+      totalUsd: 99,
+      totalBs: 4950,
+      exchangeRate: 50,
+      payments: [],
+      openedAt: localIso(2026, 11, 26, 17, 0),
+    },
+  ];
+
+  const fullRange = {
+    fromIso: localIso(2026, 10, 1, 0, 0),
+    toIso: localIso(2026, 11, 30, 23, 59),
+  };
+
+  it('groups closed orders by day, week, and month chronologically with IVA and payment totals', () => {
+    const daily = computeSalesPeriodReport(multiDateOrders, fullRange, 'day');
+    expect(daily.rows.map((r) => [r.key, r.ordersCount, r.subtotalUsd, r.ivaUsd, r.totalUsd])).toEqual([
+      ['2026-10-28', 1, 50, 8, 58],
+      ['2026-11-25', 1, 100, 16, 116],
+      ['2026-11-26', 1, 40, 0, 40],
+    ]);
+    expect(daily.totals.ordersCount).toBe(3);
+    expect(daily.totals.subtotalUsd).toBe(190);
+    expect(daily.totals.ivaUsd).toBe(24);
+    expect(daily.totals.ivaBs).toBe(1200);
+    expect(daily.totals.totalUsd).toBe(214);
+    expect(daily.totals.totalBs).toBe(10700);
+
+    const weekly = computeSalesPeriodReport(multiDateOrders, fullRange, 'week');
+    expect(weekly.rows.map((r) => [r.key, r.ordersCount, r.totalUsd])).toEqual([
+      ['2026-10-26', 1, 58],
+      ['2026-11-23', 2, 156],
+    ]);
+
+    const monthly = computeSalesPeriodReport(multiDateOrders, fullRange, 'month');
+    expect(monthly.rows.map((r) => [r.key, r.label, r.ordersCount, r.totalUsd])).toEqual([
+      ['2026-10', 'Octubre 2026', 1, 58],
+      ['2026-11', 'Noviembre 2026', 2, 156],
+    ]);
+  });
+
+  it('generates Excel-compatible UTF-8 BOM CSV and printable HTML report', () => {
+    const monthly = computeSalesPeriodReport(multiDateOrders, fullRange, 'month');
+    const csv = buildSalesReportCsv(monthly, 'Brisa POS', '2026-10-01 a 2026-11-30');
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    expect(csv).toContain('Reporte de Ventas (Mensual),Brisa POS');
+    expect(csv).toContain('Octubre 2026,1,50.00,8.00,400.00,58.00,2900.00');
+    expect(csv).toContain('Noviembre 2026,2,140.00,16.00,800.00,156.00,7800.00');
+    expect(csv).toContain('TOTAL,3,190.00,24.00,1200.00,214.00,10700.00');
+
+    expect(buildSalesReportFilename('month', '2026-10-01', '2026-11-30')).toBe(
+      'reporte-ventas-mensual-2026-10-01-a-2026-11-30.csv',
+    );
+
+    const html = buildSalesReportPrintHtml(monthly, 'Brisa POS', '2026-10-01 a 2026-11-30');
+    expect(html).toContain('Reporte de Ventas (Mensual)');
+    expect(html).toContain('Octubre 2026');
+    expect(html).toContain('$214.00');
+    expect(html).toContain('Bs 10700.00');
   });
 });

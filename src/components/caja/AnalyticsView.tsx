@@ -1,20 +1,34 @@
 import { useMemo, useState } from 'react';
 import {
   BarChart3,
+  CalendarDays,
   Clock,
   CreditCard,
+  Download,
   Package,
+  Printer,
   TrendingDown,
   TrendingUp,
   Umbrella,
   Users,
   UtensilsCrossed,
 } from 'lucide-react';
-import { computeAnalytics } from '../../domain/analytics';
+import {
+  computeAnalytics,
+  computeSalesPeriodReport,
+  type ReportGranularity,
+} from '../../domain/analytics';
+import {
+  buildSalesReportCsv,
+  buildSalesReportFilename,
+  buildSalesReportPrintHtml,
+  openPrintableSalesReport,
+  triggerCsvDownload,
+} from '../../domain/salesReportExport';
 import { usePos } from '../../store/PosProvider';
 import type { PaymentMethod } from '../../types/pos';
 
-type PeriodPreset = 'hoy' | '7d' | '30d' | 'custom';
+type PeriodPreset = 'hoy' | 'semana' | 'mes' | '30d' | 'anio' | 'custom';
 
 const PAYMENT_LABELS: ReadonlyArray<{ method: PaymentMethod; label: string }> = [
   { method: 'zelle', label: 'Zelle' },
@@ -34,7 +48,7 @@ function buildRange(
   preset: PeriodPreset,
   customFrom: string,
   customTo: string,
-): { fromIso: string; toIso: string } {
+): { fromIso: string; toIso: string; fromDateStr: string; toDateStr: string; label: string } {
   const now = new Date();
   const endOfToday = new Date(
     now.getFullYear(),
@@ -45,6 +59,7 @@ function buildRange(
     59,
     999,
   );
+  const todayStr = toLocalDateInputValue(now);
 
   if (preset === 'hoy') {
     const startOfToday = new Date(
@@ -56,20 +71,47 @@ function buildRange(
       0,
       0,
     );
-    return { fromIso: startOfToday.toISOString(), toIso: endOfToday.toISOString() };
+    return {
+      fromIso: startOfToday.toISOString(),
+      toIso: endOfToday.toISOString(),
+      fromDateStr: todayStr,
+      toDateStr: todayStr,
+      label: `Hoy (${todayStr})`,
+    };
   }
 
-  if (preset === '7d') {
+  if (preset === 'semana') {
+    const dayOfWeek = now.getDay();
+    const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
     const start = new Date(
       now.getFullYear(),
       now.getMonth(),
-      now.getDate() - 6,
+      now.getDate() + diffToMonday,
       0,
       0,
       0,
       0,
     );
-    return { fromIso: start.toISOString(), toIso: endOfToday.toISOString() };
+    const fromStr = toLocalDateInputValue(start);
+    return {
+      fromIso: start.toISOString(),
+      toIso: endOfToday.toISOString(),
+      fromDateStr: fromStr,
+      toDateStr: todayStr,
+      label: `Esta semana (${fromStr} a ${todayStr})`,
+    };
+  }
+
+  if (preset === 'mes') {
+    const start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    const fromStr = toLocalDateInputValue(start);
+    return {
+      fromIso: start.toISOString(),
+      toIso: endOfToday.toISOString(),
+      fromDateStr: fromStr,
+      toDateStr: todayStr,
+      label: `Este mes (${fromStr} a ${todayStr})`,
+    };
   }
 
   if (preset === '30d') {
@@ -82,7 +124,26 @@ function buildRange(
       0,
       0,
     );
-    return { fromIso: start.toISOString(), toIso: endOfToday.toISOString() };
+    const fromStr = toLocalDateInputValue(start);
+    return {
+      fromIso: start.toISOString(),
+      toIso: endOfToday.toISOString(),
+      fromDateStr: fromStr,
+      toDateStr: todayStr,
+      label: `Últimos 30 días (${fromStr} a ${todayStr})`,
+    };
+  }
+
+  if (preset === 'anio') {
+    const start = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
+    const fromStr = toLocalDateInputValue(start);
+    return {
+      fromIso: start.toISOString(),
+      toIso: endOfToday.toISOString(),
+      fromDateStr: fromStr,
+      toDateStr: todayStr,
+      label: `Este año (${fromStr} a ${todayStr})`,
+    };
   }
 
   const fromParts = customFrom.split('-').map(Number);
@@ -96,7 +157,16 @@ function buildRange(
       ? new Date(toParts[0], toParts[1] - 1, toParts[2], 23, 59, 59, 999)
       : endOfToday;
 
-  return { fromIso: fromDate.toISOString(), toIso: toDate.toISOString() };
+  const fromStr = toLocalDateInputValue(fromDate);
+  const toStr = toLocalDateInputValue(toDate);
+
+  return {
+    fromIso: fromDate.toISOString(),
+    toIso: toDate.toISOString(),
+    fromDateStr: fromStr,
+    toDateStr: toStr,
+    label: `${fromStr} a ${toStr}`,
+  };
 }
 
 function formatQty(val: number): string {
@@ -106,9 +176,21 @@ function formatQty(val: number): string {
 export function AnalyticsView() {
   const { state } = usePos();
   const [preset, setPreset] = useState<PeriodPreset>('hoy');
+  const [granularity, setGranularity] = useState<ReportGranularity>('day');
+  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
   const todayStr = useMemo(() => toLocalDateInputValue(new Date()), []);
   const [customFrom, setCustomFrom] = useState<string>(todayStr);
   const [customTo, setCustomTo] = useState<string>(todayStr);
+
+  const handleSelectPreset = (nextPreset: PeriodPreset) => {
+    setPreset(nextPreset);
+    setExportFeedback(null);
+    if (nextPreset === 'anio') {
+      setGranularity('month');
+    } else if (nextPreset === 'hoy' || nextPreset === 'semana') {
+      setGranularity('day');
+    }
+  };
 
   const range = useMemo(
     () => buildRange(preset, customFrom, customTo),
@@ -126,6 +208,51 @@ export function AnalyticsView() {
       ),
     [range, state.ingredients, state.movements, state.orders, state.users],
   );
+
+  const periodReport = useMemo(
+    () => computeSalesPeriodReport(state.orders, range, granularity),
+    [granularity, range, state.orders],
+  );
+
+  const maxPeriodRevenueUsd = Math.max(
+    1,
+    ...periodReport.rows.map((row) => row.totalUsd),
+  );
+
+  const handleExportCsv = () => {
+    if (periodReport.rows.length === 0) {
+      return;
+    }
+    const csv = buildSalesReportCsv(
+      periodReport,
+      state.settings.printer.restaurantName,
+      range.label,
+    );
+    const filename = buildSalesReportFilename(
+      granularity,
+      range.fromDateStr,
+      range.toDateStr,
+    );
+    triggerCsvDownload(csv, filename);
+    setExportFeedback(`Archivo ${filename} descargado para Excel / contabilidad.`);
+  };
+
+  const handlePrintPdf = () => {
+    if (periodReport.rows.length === 0) {
+      return;
+    }
+    const html = buildSalesReportPrintHtml(
+      periodReport,
+      state.settings.printer.restaurantName,
+      range.label,
+    );
+    const opened = openPrintableSalesReport(html);
+    if (!opened) {
+      setExportFeedback('Activa las ventanas emergentes del navegador para guardar o imprimir el PDF.');
+    } else {
+      setExportFeedback(null);
+    }
+  };
 
   const topDishes = report.topDishes.slice(0, 6);
   const bottomDishes = report.bottomDishes.slice(0, 6);
@@ -165,8 +292,10 @@ export function AnalyticsView() {
           {(
             [
               { id: 'hoy', label: 'Hoy' },
-              { id: '7d', label: '7 días' },
+              { id: 'semana', label: 'Esta semana' },
+              { id: 'mes', label: 'Este mes' },
               { id: '30d', label: '30 días' },
+              { id: 'anio', label: 'Este año' },
               { id: 'custom', label: 'Rango personalizado' },
             ] as const
           ).map((item) => (
@@ -174,7 +303,7 @@ export function AnalyticsView() {
               key={item.id}
               type="button"
               aria-pressed={preset === item.id}
-              onClick={() => setPreset(item.id)}
+              onClick={() => handleSelectPreset(item.id)}
               className={`min-h-12 px-4 rounded-xl border text-sm font-bold transition-colors cursor-pointer ${
                 preset === item.id
                   ? 'bg-[#0E7490] border-[#0E7490] text-white'
@@ -235,6 +364,213 @@ export function AnalyticsView() {
             ${report.averageTicketUsd.toFixed(2)}
           </p>
         </div>
+      </section>
+
+      {/* Sales Report by Period (Day / Week / Month) for Accounting & Review */}
+      <section className="bg-white border border-[#E5DFD3] rounded-2xl overflow-hidden">
+        <div className="px-5 py-3.5 bg-[#F2EDE4] border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <CalendarDays className="h-4 w-4 text-[#0E7490]" aria-hidden="true" />
+            <div>
+              <h2 className="text-base font-extrabold text-[#0F2A36]">
+                Reporte de ventas por período
+              </h2>
+              <p className="text-xs font-semibold text-[#0F2A36]/70">
+                Desglose contable (subtotal, IVA, totales y métodos de pago) · {range.label}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="inline-flex rounded-xl bg-white border border-[#E5DFD3] p-1 gap-1"
+              role="group"
+              aria-label="Agrupación del reporte"
+            >
+              {(
+                [
+                  { id: 'day', label: 'Por día' },
+                  { id: 'week', label: 'Por semana' },
+                  { id: 'month', label: 'Por mes' },
+                ] as const
+              ).map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-pressed={granularity === option.id}
+                  onClick={() => {
+                    setGranularity(option.id);
+                    setExportFeedback(null);
+                  }}
+                  className={`min-h-10 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    granularity === option.id
+                      ? 'bg-[#0E7490] text-white'
+                      : 'text-[#0F2A36] hover:bg-[#F2EDE4]'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              disabled={periodReport.rows.length === 0}
+              onClick={handleExportCsv}
+              className="min-h-12 px-3.5 rounded-xl bg-[#047857] hover:bg-[#065F46] disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Download className="h-4 w-4" aria-hidden="true" />
+              <span>Exportar Excel (CSV)</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={periodReport.rows.length === 0}
+              onClick={handlePrintPdf}
+              className="min-h-12 px-3.5 rounded-xl bg-white border border-[#E5DFD3] hover:border-[#0E7490] disabled:opacity-45 text-[#0F2A36] text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Printer className="h-4 w-4 text-[#0E7490]" aria-hidden="true" />
+              <span>PDF / Imprimir</span>
+            </button>
+          </div>
+        </div>
+
+        {exportFeedback && (
+          <div
+            role="status"
+            className="px-5 py-2.5 bg-[#047857]/10 border-b border-[#E5DFD3] text-xs font-bold text-[#047857]"
+          >
+            {exportFeedback}
+          </div>
+        )}
+
+        {periodReport.rows.length === 0 ? (
+          <p className="p-5 text-sm text-[#0F2A36]/70">
+            Sin ventas cerradas en el período seleccionado para generar el reporte.
+          </p>
+        ) : (
+          <div className="divide-y divide-[#E5DFD3]">
+            {periodReport.rows.length > 1 && (
+              <div className="p-5 bg-[#FAF8F4] space-y-2">
+                <p className="text-xs font-bold text-[#0F2A36]/75 uppercase tracking-wide">
+                  Comparativa visual de ventas (USD)
+                </p>
+                <div className="space-y-2">
+                  {periodReport.rows.map((row) => {
+                    const widthPct =
+                      row.totalUsd > 0
+                        ? Math.max(6, Math.round((row.totalUsd / maxPeriodRevenueUsd) * 100))
+                        : 0;
+                    return (
+                      <div
+                        key={row.key}
+                        className="grid grid-cols-[150px_1fr_130px] items-center gap-3 text-xs"
+                      >
+                        <span className="font-bold text-[#0F2A36] truncate">{row.label}</span>
+                        <div className="h-3 rounded-full bg-[#E5DFD3] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#0E7490]"
+                            style={{ width: `${widthPct}%` }}
+                          />
+                        </div>
+                        <span className="text-right font-extrabold text-[#0F2A36] tabular-nums">
+                          ${row.totalUsd.toFixed(2)} ({row.ordersCount})
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                <thead>
+                  <tr className="border-b border-[#E5DFD3] bg-[#FAF8F4] text-xs font-bold text-[#0F2A36]/80">
+                    <th className="py-2.5 px-4 whitespace-nowrap">Período</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Cuentas</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Subtotal USD</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">IVA USD</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Total USD</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Total Bs</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Zelle</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Efec. USD</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Débito/Punto</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Efec. Bs</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5DFD3]">
+                  {periodReport.rows.map((row) => (
+                    <tr key={row.key} className="hover:bg-[#FAF8F4]/70">
+                      <td className="py-2.5 px-4 font-bold text-[#0F2A36] whitespace-nowrap">
+                        {row.label}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-semibold tabular-nums">
+                        {row.ordersCount}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-semibold tabular-nums">
+                        ${row.subtotalUsd.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-semibold text-[#0F2A36]/80 tabular-nums">
+                        ${row.ivaUsd.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-extrabold text-[#0E7490] tabular-nums">
+                        ${row.totalUsd.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-bold text-[#0F2A36] tabular-nums whitespace-nowrap">
+                        Bs {row.totalBs.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right tabular-nums">
+                        ${row.byPaymentMethod.zelle.totalUsd.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right tabular-nums">
+                        ${row.byPaymentMethod.efectivo_usd.totalUsd.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right tabular-nums">
+                        ${row.byPaymentMethod.debito_punto.totalUsd.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums whitespace-nowrap">
+                        Bs {row.byPaymentMethod.efectivo_bs.totalBs.toFixed(2)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-[#0E7490]/30 bg-[#F2EDE4] font-extrabold text-[#0F2A36]">
+                    <td className="py-3 px-4">TOTAL</td>
+                    <td className="py-3 px-3 text-right tabular-nums">
+                      {periodReport.totals.ordersCount}
+                    </td>
+                    <td className="py-3 px-3 text-right tabular-nums">
+                      ${periodReport.totals.subtotalUsd.toFixed(2)}
+                    </td>
+                    <td className="py-3 px-3 text-right tabular-nums">
+                      ${periodReport.totals.ivaUsd.toFixed(2)}
+                    </td>
+                    <td className="py-3 px-3 text-right text-[#0E7490] tabular-nums">
+                      ${periodReport.totals.totalUsd.toFixed(2)}
+                    </td>
+                    <td className="py-3 px-3 text-right tabular-nums whitespace-nowrap">
+                      Bs {periodReport.totals.totalBs.toFixed(2)}
+                    </td>
+                    <td className="py-3 px-3 text-right tabular-nums">
+                      ${periodReport.totals.byPaymentMethod.zelle.totalUsd.toFixed(2)}
+                    </td>
+                    <td className="py-3 px-3 text-right tabular-nums">
+                      ${periodReport.totals.byPaymentMethod.efectivo_usd.totalUsd.toFixed(2)}
+                    </td>
+                    <td className="py-3 px-3 text-right tabular-nums">
+                      ${periodReport.totals.byPaymentMethod.debito_punto.totalUsd.toFixed(2)}
+                    </td>
+                    <td className="py-3 px-4 text-right tabular-nums whitespace-nowrap">
+                      Bs {periodReport.totals.byPaymentMethod.efectivo_bs.totalBs.toFixed(2)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Top & Bottom Dishes */}
