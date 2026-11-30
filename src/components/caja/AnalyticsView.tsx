@@ -618,30 +618,6 @@ export function AnalyticsView() {
                     );
                   })}
                 </tbody>
-                {(() => {
-                  const t = periodReport.totals;
-                  const split = getCurrencySplit(t.byPaymentMethod);
-                  return (
-                    <tfoot>
-                      <tr className="border-t-2 border-[#0E7490]/30 bg-[#F2EDE4] font-extrabold text-[#0F2A36]">
-                        <td className="py-3.5 px-4 whitespace-nowrap">TOTAL</td>
-                        <td className="py-3.5 px-3 text-right tabular-nums whitespace-nowrap">
-                          {t.ordersCount}
-                        </td>
-                        <td className="py-3.5 px-3 text-right tabular-nums whitespace-nowrap">
-                          ${formatMoney(t.totalUsd)}
-                        </td>
-                        <td className="py-3.5 px-3 text-right text-[#0E7490] tabular-nums whitespace-nowrap">
-                          ${formatMoney(split.divisasUsd)}
-                        </td>
-                        <td className="py-3.5 px-3 text-right text-[#047857] tabular-nums whitespace-nowrap">
-                          Bs {formatMoney(split.bolivaresBs)}
-                        </td>
-                        <td className="py-3.5 px-4" />
-                      </tr>
-                    </tfoot>
-                  );
-                })()}
               </table>
             </div>
           </div>
