@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   DollarSign,
+  Pencil,
   Plus,
   Printer,
   RefreshCw,
@@ -10,6 +11,7 @@ import {
   Save,
   Users,
   UtensilsCrossed,
+  X,
 } from 'lucide-react';
 import { usePos } from '../../store/PosProvider';
 import type { MenuCategory, MenuItem, Role, UserProfile } from '../../types/pos';
@@ -70,6 +72,12 @@ export function SettingsView() {
   const [newUserName, setNewUserName] = useState('');
   const [newUserRole, setNewUserRole] = useState<Role>('mesonero');
   const [newUserPin, setNewUserPin] = useState('');
+
+  // Inline user editing
+  const [editingUserId, setEditingUserId] = useState<string | null>(null);
+  const [editUserName, setEditUserName] = useState('');
+  const [editUserRole, setEditUserRole] = useState<Role>('mesonero');
+  const [editUserPin, setEditUserPin] = useState('');
 
   // Printer config form
   const [restaurantName, setRestaurantName] = useState(
@@ -223,6 +231,45 @@ export function SettingsView() {
       setFeedbackMessage(
         `Usuario "${user.name}" ${!user.active ? 'activado' : 'desactivado'}.`,
       );
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'No se pudo actualizar el usuario.');
+    }
+  };
+
+  const startEditUser = (user: UserProfile) => {
+    setErrorMessage(null);
+    setFeedbackMessage(null);
+    setEditingUserId(user.id);
+    setEditUserName(user.name);
+    setEditUserRole(user.role);
+    setEditUserPin(user.pin);
+  };
+
+  const cancelEditUser = () => {
+    setEditingUserId(null);
+  };
+
+  const handleSaveEditUser = async (user: UserProfile) => {
+    setErrorMessage(null);
+    setFeedbackMessage(null);
+    const name = editUserName.trim();
+    const pin = editUserPin.trim();
+    if (!name) {
+      setErrorMessage('El nombre del usuario es obligatorio.');
+      return;
+    }
+    if (!/^\d{4}$/.test(pin)) {
+      setErrorMessage('El PIN debe tener exactamente 4 dígitos numéricos.');
+      return;
+    }
+    if (state.users.some((u) => u.id !== user.id && u.pin === pin)) {
+      setErrorMessage('Ese PIN ya está asignado a otro usuario.');
+      return;
+    }
+    try {
+      await saveUser({ ...user, name, role: editUserRole, pin });
+      setEditingUserId(null);
+      setFeedbackMessage(`Usuario "${name}" actualizado (PIN: ${pin}).`);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'No se pudo actualizar el usuario.');
     }
@@ -586,32 +633,123 @@ export function SettingsView() {
           </div>
 
           <ul className="divide-y divide-[#E5DFD3] border border-[#E5DFD3] rounded-xl overflow-hidden">
-            {state.users.map((u) => (
-              <li
-                key={u.id}
-                className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 bg-white"
-              >
-                <div>
-                  <p className="text-sm font-bold text-[#0F2A36]">{u.name}</p>
-                  <p className="text-xs font-semibold text-[#0F2A36]/70 tabular-nums">
-                    Rol: {ROLE_LABELS[u.role]} · PIN: {u.pin}
-                  </p>
-                </div>
+            {state.users.map((u) => {
+              const isEditing = editingUserId === u.id;
+              return (
+                <li key={u.id} className="px-4 py-3 bg-white">
+                  {isEditing ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                      <div className="sm:col-span-4">
+                        <label
+                          htmlFor={`edit-user-name-${u.id}`}
+                          className="block text-xs font-bold text-[#0F2A36] mb-1"
+                        >
+                          Nombre
+                        </label>
+                        <input
+                          id={`edit-user-name-${u.id}`}
+                          type="text"
+                          value={editUserName}
+                          onChange={(e) => setEditUserName(e.target.value)}
+                          className="w-full min-h-12 px-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] text-sm font-semibold"
+                        />
+                      </div>
 
-                <button
-                  type="button"
-                  aria-pressed={u.active}
-                  onClick={() => void handleToggleUserActive(u)}
-                  className={`min-h-12 px-4 rounded-xl border text-xs font-bold cursor-pointer ${
-                    u.active
-                      ? 'bg-[#047857]/12 border-[#047857]/35 text-[#047857]'
-                      : 'bg-[#B91C1C]/12 border-[#B91C1C]/35 text-[#B91C1C]'
-                  }`}
-                >
-                  {u.active ? 'Activo' : 'Inactivo'}
-                </button>
-              </li>
-            ))}
+                      <div className="sm:col-span-3">
+                        <label
+                          htmlFor={`edit-user-role-${u.id}`}
+                          className="block text-xs font-bold text-[#0F2A36] mb-1"
+                        >
+                          Rol
+                        </label>
+                        <select
+                          id={`edit-user-role-${u.id}`}
+                          value={editUserRole}
+                          onChange={(e) => setEditUserRole(e.target.value as Role)}
+                          className="w-full min-h-12 px-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] text-sm font-semibold"
+                        >
+                          <option value="mesonero">Mesonero</option>
+                          <option value="cocina">Cocina</option>
+                          <option value="caja_admin">Caja / Admin</option>
+                        </select>
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label
+                          htmlFor={`edit-user-pin-${u.id}`}
+                          className="block text-xs font-bold text-[#0F2A36] mb-1"
+                        >
+                          PIN (4 dígitos)
+                        </label>
+                        <input
+                          id={`edit-user-pin-${u.id}`}
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={editUserPin}
+                          onChange={(e) =>
+                            setEditUserPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+                          }
+                          className="w-full min-h-12 px-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] text-sm font-bold tabular-nums"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-3 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveEditUser(u)}
+                          className="flex-1 min-h-12 px-3 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Save className="h-4 w-4" aria-hidden="true" />
+                          <span>Guardar</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cancelEditUser}
+                          aria-label={`Cancelar edición de ${u.name}`}
+                          className="min-h-12 px-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F2EDE4] text-[#0F2A36] text-xs font-bold inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <X className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-bold text-[#0F2A36]">{u.name}</p>
+                        <p className="text-xs font-semibold text-[#0F2A36]/70 tabular-nums">
+                          Rol: {ROLE_LABELS[u.role]} · PIN: {u.pin}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => startEditUser(u)}
+                          className="min-h-12 px-4 rounded-xl border border-[#0E7490]/35 bg-[#0E7490]/10 hover:bg-[#0E7490]/18 text-[#0E7490] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Editar</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          aria-pressed={u.active}
+                          onClick={() => void handleToggleUserActive(u)}
+                          className={`min-h-12 px-4 rounded-xl border text-xs font-bold cursor-pointer ${
+                            u.active
+                              ? 'bg-[#047857]/12 border-[#047857]/35 text-[#047857]'
+                              : 'bg-[#B91C1C]/12 border-[#B91C1C]/35 text-[#B91C1C]'
+                          }`}
+                        >
+                          {u.active ? 'Activo' : 'Inactivo'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </div>
       </section>
