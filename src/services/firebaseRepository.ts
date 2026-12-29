@@ -703,9 +703,17 @@ export class FirebasePosRepository implements PosRepository {
       ),
     );
 
+    const printJobsQuery =
+      this.stationRole === 'caja_admin'
+        ? collection(this.db, 'printJobs')
+        : query(
+            collection(this.db, 'printJobs'),
+            where('type', 'in', ['comanda', 'anulacion', 'prueba', 'test']),
+          );
+
     this.unsubscribes.push(
       onSnapshot(
-        collection(this.db, 'printJobs'),
+        printJobsQuery,
         (snap) => {
           this.applyRemotePrintJobs(
             snap.docs.map((d) => d.data() as PrintJob),
@@ -846,9 +854,16 @@ export class FirebasePosRepository implements PosRepository {
 
   async refreshFromCloud(): Promise<void> {
     try {
+      const printJobsQuery =
+        this.stationRole === 'caja_admin'
+          ? collection(this.db, 'printJobs')
+          : query(
+              collection(this.db, 'printJobs'),
+              where('type', 'in', ['comanda', 'anulacion', 'prueba', 'test']),
+            );
       const [comandasSnap, printJobsSnap] = await Promise.all([
         getDocs(collection(this.db, 'comandas')),
-        getDocs(collection(this.db, 'printJobs')),
+        getDocs(printJobsQuery),
       ]);
       this.applyRemoteComandas(
         comandasSnap.docs.map((d) => d.data() as PosState['comandas'][number]),

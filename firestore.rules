@@ -809,10 +809,12 @@ service cloud.firestore {
     }
 
     // Cocina printJob updates:
-    // - Serialized print coordinator may only update execution state & error/retry metadata.
+    // - Serialized print coordinator may only update execution state & error/retry metadata
+    //   on non-financial print jobs (never cierre, cierre_caja, or precuenta).
     function isValidCocinaPrintJobUpdate() {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
-      return changed.hasOnly(['status', 'attempts', 'lastError', 'error', 'printedAt', 'updatedAt', 'printedByStation']);
+      return resource.data.type in ['comanda', 'anulacion', 'prueba', 'test'] &&
+        changed.hasOnly(['status', 'attempts', 'lastError', 'error', 'printedAt', 'updatedAt', 'printedByStation']);
     }
 
     // Mesonero printJob updates:
@@ -889,6 +891,13 @@ service cloud.firestore {
           (role == 'caja_admin' && isValidAdminOrderUpdate()) ||
           (role == 'mesonero' && isValidMesoneroOrderUpdate())
         );
+    }
+
+    function canReadPrintJob() {
+      let role = currentStationRole();
+      return role == 'caja_admin' ||
+        ((role == 'cocina' || role == 'mesonero') &&
+         (resource == null || resource.data.type in ['comanda', 'anulacion', 'prueba', 'test']));
     }
 
     function canCreatePrintJob(jobId) {
@@ -1041,11 +1050,12 @@ service cloud.firestore {
     }
 
     // 7. /printJobs/{jobId}
-    // Read/Create: mesonero (comanda jobs only), cocina (comanda/anulacion/prueba/test), caja_admin (all).
-    // Update: cocina (print state), caja_admin (full), mesonero (status == 'printed_locally' only).
+    // Read: caja_admin (all); cocina & mesonero (comanda/anulacion/prueba/test ONLY — cierre, cierre_caja & precuenta DENIED).
+    // Create: caja_admin (all); cocina (comanda/anulacion/prueba/test); mesonero (comanda only).
+    // Update: caja_admin (full); cocina (print state on comanda/anulacion/prueba/test only); mesonero (comanda -> 'printed_locally' only).
     // Delete: caja_admin ONLY.
     match /printJobs/{jobId} {
-      allow read: if isAnyActiveStation();
+      allow read: if canReadPrintJob();
       allow create: if canCreatePrintJob(jobId);
       allow update: if canUpdatePrintJob(jobId);
       allow delete: if isAdmin();

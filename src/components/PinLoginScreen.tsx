@@ -227,13 +227,15 @@ export function PinLoginScreen() {
           )}
         </div>
 
-        {/* Quick-reference demo hint footer */}
+        {/* Quick-reference demo hint footer (local/demo mode only) & cloud station switch */}
         <footer className="mt-5 pt-4 border-t border-[#0F2A36]/15 text-center space-y-2.5">
-          <p className="text-xs font-medium text-[#0F2A36]/75 leading-relaxed tabular-nums">
-            PINs demo — Mesonero: <strong className="text-[#0F2A36]">1111</strong> · Cocina:{' '}
-            <strong className="text-[#0F2A36]">2222</strong> · Caja/Admin:{' '}
-            <strong className="text-[#0F2A36]">0000</strong>
-          </p>
+          {!isFirebaseConfigured() && (
+            <p className="text-xs font-medium text-[#0F2A36]/75 leading-relaxed tabular-nums">
+              PINs demo — Mesonero: <strong className="text-[#0F2A36]">1111</strong> · Cocina:{' '}
+              <strong className="text-[#0F2A36]">2222</strong> · Caja/Admin:{' '}
+              <strong className="text-[#0F2A36]">0000</strong>
+            </p>
+          )}
           {isFirebaseConfigured() && (
             <button
               type="button"
