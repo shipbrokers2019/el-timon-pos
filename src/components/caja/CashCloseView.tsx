@@ -7,7 +7,12 @@ import {
   Play,
   Printer,
 } from 'lucide-react';
-import { roundMoney, summarizePaymentsByMethod } from '../../domain/currency';
+import {
+  formatAmountVE,
+  getOrdersForActiveShift,
+  roundMoney,
+  summarizePaymentsByMethod,
+} from '../../domain/currency';
 import { formatTicketText } from '../../domain/escpos';
 import { usePos } from '../../store/PosProvider';
 import type { PaymentMethod, PrintJob, Shift } from '../../types/pos';
@@ -64,8 +69,10 @@ export function CashCloseView() {
     if (!activeShift) {
       return null;
     }
-    const shiftOrders = state.orders.filter(
-      (order) => order.status === 'cerrada' && order.shiftId === activeShift.id,
+    const shiftOrders = getOrdersForActiveShift(
+      state.orders,
+      state.shifts,
+      activeShift,
     );
     const totalSalesUsd = roundMoney(
       shiftOrders.reduce((sum, order) => sum + order.totalUsd, 0),
@@ -84,7 +91,7 @@ export function CashCloseView() {
       avgTicketUsd,
       totalsByMethod,
     };
-  }, [activeShift, state.orders]);
+  }, [activeShift, state.orders, state.shifts]);
 
   const userNameById = useMemo(
     () => new Map(state.users.map((u) => [u.id, u.name])),
@@ -209,10 +216,10 @@ export function CashCloseView() {
               <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5DFD3]">
                 <p className="text-xs font-semibold text-[#0F2A36]/70">Ventas del turno</p>
                 <p className="mt-1 text-2xl font-extrabold text-[#0F2A36] tabular-nums">
-                  ${activeShiftMetrics.totalSalesUsd.toFixed(2)}
+                  ${formatAmountVE(activeShiftMetrics.totalSalesUsd)}
                 </p>
                 <p className="text-xs font-semibold text-[#0E7490] tabular-nums">
-                  Bs {activeShiftMetrics.totalSalesBs.toFixed(2)}
+                  Bs {formatAmountVE(activeShiftMetrics.totalSalesBs)}
                 </p>
               </div>
 
@@ -226,7 +233,7 @@ export function CashCloseView() {
               <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5DFD3]">
                 <p className="text-xs font-semibold text-[#0F2A36]/70">Ticket promedio</p>
                 <p className="mt-1 text-2xl font-extrabold text-[#0F2A36] tabular-nums">
-                  ${activeShiftMetrics.avgTicketUsd.toFixed(2)}
+                  ${formatAmountVE(activeShiftMetrics.avgTicketUsd)}
                 </p>
               </div>
             </div>
@@ -252,10 +259,10 @@ export function CashCloseView() {
                           {bucket.count}
                         </td>
                         <td className="py-3 px-4 text-right font-extrabold text-[#0F2A36] tabular-nums">
-                          ${bucket.totalUsd.toFixed(2)}
+                          ${formatAmountVE(bucket.totalUsd)}
                         </td>
                         <td className="py-3 px-4 text-right font-bold text-[#0E7490] tabular-nums">
-                          Bs {bucket.totalBs.toFixed(2)}
+                          Bs {formatAmountVE(bucket.totalBs)}
                         </td>
                       </tr>
                     );
@@ -348,8 +355,8 @@ export function CashCloseView() {
                       Cierre {formatDateTime(shift.closedAt)} · {shift.ordersCount} cuenta(s)
                     </p>
                     <p className="text-xs font-semibold text-[#0F2A36]/75 tabular-nums">
-                      Total: <strong className="text-[#0F2A36]">${shift.totalSalesUsd.toFixed(2)}</strong> · Bs{' '}
-                      {shift.totalSalesBs.toFixed(2)} · Por {closedByName}
+                      Total: <strong className="text-[#0F2A36]">${formatAmountVE(shift.totalSalesUsd)}</strong> · Bs{' '}
+                      {formatAmountVE(shift.totalSalesBs)} · Por {closedByName}
                     </p>
                     {shift.notes && (
                       <p className="text-xs text-[#0F2A36]/65">Nota: {shift.notes}</p>

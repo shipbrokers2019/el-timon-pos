@@ -15,10 +15,20 @@ import {
   UtensilsCrossed,
   X,
 } from 'lucide-react';
-import { calculateOrderBreakdown, calculateOrderTotalUsd, usdToBs } from '../../domain/currency';
+import {
+  calculateOrderBreakdown,
+  calculateOrderTotalUsd,
+  formatAmountVE,
+  usdToBs,
+} from '../../domain/currency';
 import { usePos } from '../../store/PosProvider';
 import type { Location, MenuCategory, MenuItem, Order, VoidDisposition } from '../../types/pos';
-import { getElapsedMinutes } from '../timeUtils';
+import { CustomerFiscalForm } from '../CustomerFiscalForm';
+import {
+  getElapsedMinutes,
+  getWaiterBadgeClass,
+  isLocationKitchenReady,
+} from '../timeUtils';
 import { CheckoutModal } from './CheckoutModal';
 
 type ZoneFilter = 'todas' | 'mesas' | 'toldos' | 'por_cobrar';
@@ -61,6 +71,7 @@ export function CajaFloorView() {
     currentUser,
     submitComanda,
     voidOrderItem,
+    updateOrderCustomerFiscal,
     createPreCuentaPrintJob,
     releaseLocation,
     acknowledgeKitchenReady,
@@ -91,6 +102,20 @@ export function CajaFloorView() {
   }, []);
 
   const rate = state.settings.exchangeRate;
+
+  const userNameById = useMemo(
+    () => new Map(state.users.map((u) => [u.id, u.name])),
+    [state.users],
+  );
+
+  const orderedMesoneroIds = useMemo(
+    () =>
+      state.users
+        .filter((u) => u.role === 'mesonero')
+        .map((u) => u.id)
+        .sort(),
+    [state.users],
+  );
 
   const openOrderByLocationId = useMemo(() => {
     const map = new Map<string, Order>();
@@ -125,10 +150,8 @@ export function CajaFloorView() {
 
   const readyLocations = useMemo(
     () =>
-      state.locations.filter(
-        (loc) => loc.status !== 'libre' && loc.kitchenReadyAlert === true,
-      ),
-    [state.locations],
+      state.locations.filter((loc) => isLocationKitchenReady(loc, state.comandas)),
+    [state.comandas, state.locations],
   );
 
   const openAccountsCount = useMemo(
@@ -329,21 +352,30 @@ export function CajaFloorView() {
         {order ? (
           <div className="space-y-0.5">
             <p className="text-lg font-extrabold text-[#0F2A36] tabular-nums leading-tight">
-              ${totalUsd.toFixed(2)}
+              ${formatAmountVE(totalUsd)}
             </p>
             <p className="text-xs font-semibold text-[#0E7490] tabular-nums">
-              Bs {totalBs.toFixed(2)}
+              Bs {formatAmountVE(totalBs)}
             </p>
-            <div className="pt-1 flex items-center justify-between gap-1 text-[11px] font-medium text-[#0F2A36]/70">
-              <span className="truncate">{order.waiterName}</span>
-              {elapsedMin !== null && (
+            <div className="pt-1 flex items-center justify-between gap-2 text-[11px] font-medium text-[#0F2A36]/70">
+              {elapsedMin !== null ? (
                 <span className="shrink-0 inline-flex items-center gap-0.5 tabular-nums">
                   <Clock className="h-3 w-3" aria-hidden="true" />
                   {elapsedMin}m
                 </span>
+              ) : (
+                <span />
               )}
+              <span
+                className={`max-w-[68%] truncate text-right text-xs font-extrabold ${getWaiterBadgeClass(
+                  order.waiterId || order.waiterName,
+                  orderedMesoneroIds,
+                )}`}
+              >
+                {userNameById.get(order.waiterId) ?? order.waiterName}
+              </span>
             </div>
-            {loc.kitchenReadyAlert && (
+            {isLocationKitchenReady(loc, state.comandas) && (
               <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#047857] text-white text-[11px] font-bold">
                 <BellRing className="h-3 w-3" aria-hidden="true" />
                 <span>Listo en cocina</span>
@@ -563,7 +595,7 @@ export function CajaFloorView() {
             </div>
 
             <div className="p-4 space-y-4">
-              {selectedLocation.kitchenReadyAlert && (
+              {isLocationKitchenReady(selectedLocation, state.comandas) && (
                 <div className="p-3 rounded-xl bg-[#047857] text-white flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2 text-sm font-bold">
                     <BellRing className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -587,24 +619,27 @@ export function CajaFloorView() {
                     return (
                       <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] space-y-2">
                         <div className="flex items-center justify-between text-xs font-semibold text-[#0F2A36]/75 tabular-nums">
-                          <span>Subtotal productos · {selectedOrder.waiterName}</span>
-                          <span>${bd.subtotalUsd.toFixed(2)}</span>
+                          <span>
+                            Subtotal productos ·{' '}
+                            {userNameById.get(selectedOrder.waiterId) ?? selectedOrder.waiterName}
+                          </span>
+                          <span>${formatAmountVE(bd.subtotalUsd)}</span>
                         </div>
                         <div className="flex items-center justify-between text-xs font-semibold text-[#0F2A36]/75 tabular-nums">
                           <span>IVA ({Math.round(bd.ivaRate * 100)}%)</span>
-                          <span>${bd.ivaUsd.toFixed(2)}</span>
+                          <span>${formatAmountVE(bd.ivaUsd)}</span>
                         </div>
                         <div className="pt-2 border-t border-[#E5DFD3] flex items-center justify-between gap-3">
                           <div>
                             <p className="text-xs font-bold text-[#0F2A36]/80">Total a cobrar USD</p>
                             <p className="text-2xl font-extrabold text-[#0F2A36] tabular-nums">
-                              ${bd.totalUsd.toFixed(2)}
+                              ${formatAmountVE(bd.totalUsd)}
                             </p>
                           </div>
                           <div className="text-right">
                             <p className="text-xs font-bold text-[#0F2A36]/80">En Bolívares</p>
                             <p className="text-lg font-extrabold text-[#0E7490] tabular-nums">
-                              Bs {bd.totalBs.toFixed(2)}
+                              Bs {formatAmountVE(bd.totalBs)}
                             </p>
                           </div>
                         </div>
@@ -631,6 +666,17 @@ export function CajaFloorView() {
                       <span>Cobrar y Cerrar Cuenta</span>
                     </button>
                   </div>
+
+                  {/* Optional customer fiscal data */}
+                  <CustomerFiscalForm
+                    idPrefix={`caja-${selectedOrder.id}`}
+                    compact
+                    value={selectedOrder.customerFiscal}
+                    onSave={async (next) => {
+                      await updateOrderCustomerFiscal(selectedOrder.id, next);
+                      setActionFeedback('Datos fiscales del cliente actualizados.');
+                    }}
+                  />
                 </>
               ) : selectedLocation.status !== 'libre' ? (
                 <div className="p-3.5 rounded-xl bg-amber-50 border border-[#B45309]/35 space-y-2.5">
@@ -717,10 +763,10 @@ export function CajaFloorView() {
                               </p>
                               <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5">
                                 <span className="text-xs font-extrabold text-[#0E7490] tabular-nums">
-                                  ${item.priceUsd.toFixed(2)}
+                                  ${formatAmountVE(item.priceUsd)}
                                 </span>
                                 <span className="text-[11px] font-semibold text-[#0F2A36]/65 tabular-nums">
-                                  Bs {bsPrice.toFixed(2)}
+                                  Bs {formatAmountVE(bsPrice)}
                                 </span>
                               </div>
                             </div>
@@ -748,7 +794,7 @@ export function CajaFloorView() {
                         <div className="flex items-center justify-between text-xs font-bold text-[#0F2A36]">
                           <span>Por agregar ({draftCart.reduce((s, l) => s + l.quantity, 0)})</span>
                           <span className="text-[#0E7490] tabular-nums">
-                            ${draftCartTotalUsd.toFixed(2)}
+                            ${formatAmountVE(draftCartTotalUsd)}
                           </span>
                         </div>
 
@@ -817,7 +863,7 @@ export function CajaFloorView() {
                           <span>
                             {submittingCart
                               ? 'Agregando...'
-                              : `Agregar a la cuenta ($${draftCartTotalUsd.toFixed(2)})`}
+                              : `Agregar a la cuenta ($${formatAmountVE(draftCartTotalUsd)})`}
                           </span>
                         </button>
                       </div>
@@ -892,7 +938,7 @@ export function CajaFloorView() {
                                     : 'text-[#0F2A36]'
                                 }`}
                               >
-                                ${lineUsd.toFixed(2)}
+                                ${formatAmountVE(lineUsd)}
                               </p>
                               {item.voided ? (
                                 <span className="inline-block px-2 py-0.5 rounded-full bg-[#B91C1C]/12 text-[#B91C1C] text-[11px] font-bold">

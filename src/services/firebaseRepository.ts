@@ -1,6 +1,7 @@
 import { getApps, initializeApp, type FirebaseApp, type FirebaseOptions } from 'firebase/app';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -20,6 +21,7 @@ import {
 } from 'firebase/firestore';
 import type {
   ComandaStatus,
+  CustomerFiscalInfo,
   Ingredient,
   InventoryMovement,
   Location,
@@ -238,6 +240,7 @@ export class FirebasePosRepository implements PosRepository {
   private hasLoadedIngredientsSnapshot = false;
   private hasLoadedMovementsSnapshot = false;
   private hasLoadedMenuSnapshot = false;
+  private isReconcilingDeductions = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private isDisposed = false;
 
@@ -480,7 +483,11 @@ export class FirebasePosRepository implements PosRepository {
     const nextLocations =
       newlyReadyLocationIds.size > 0 && role !== 'cocina'
         ? current.locations.map((loc) => {
-            if (newlyReadyLocationIds.has(loc.id) && loc.status !== 'libre') {
+            if (
+              newlyReadyLocationIds.has(loc.id) &&
+              loc.status === 'ocupada' &&
+              loc.preFacturaReady !== true
+            ) {
               locationsToAlert.push(loc.id);
               this.pendingReadyAlertIds.add(loc.id);
               return { ...loc, kitchenReadyAlert: true };
@@ -508,7 +515,8 @@ export class FirebasePosRepository implements PosRepository {
       !this.isAdminWriter() ||
       !this.hasLoadedIngredientsSnapshot ||
       !this.hasLoadedMovementsSnapshot ||
-      !this.hasLoadedMenuSnapshot
+      !this.hasLoadedMenuSnapshot ||
+      this.isReconcilingDeductions
     ) {
       return;
     }
@@ -532,6 +540,7 @@ export class FirebasePosRepository implements PosRepository {
       return;
     }
 
+    this.isReconcilingDeductions = true;
     for (const comandaId of processedComandaIds) {
       this.reconciledComandaIds.add(comandaId);
     }
@@ -542,22 +551,38 @@ export class FirebasePosRepository implements PosRepository {
       movements: [...state.movements, ...newMovements],
     });
 
-    const batch = writeBatch(this.db);
+    const ops: Array<(batch: WriteBatch) => void> = [];
     for (const movement of newMovements) {
-      batch.set(
-        doc(this.db, 'inventoryMovements', movement.id),
-        stripUndefined(movement),
-        { merge: true },
+      ops.push((b) =>
+        b.set(
+          doc(this.db, 'inventoryMovements', movement.id),
+          stripUndefined(movement),
+          { merge: true },
+        ),
       );
     }
     for (const ing of updatedIngredients) {
       if (touchedIngredientIds.has(ing.id)) {
-        batch.set(doc(this.db, 'ingredients', ing.id), stripUndefined(ing), {
-          merge: true,
-        });
+        ops.push((b) =>
+          b.set(doc(this.db, 'ingredients', ing.id), stripUndefined(ing), {
+            merge: true,
+          }),
+        );
       }
     }
-    this.commitNonBlocking(batch.commit());
+
+    void this.commitInChunks(ops)
+      .catch((err) => {
+        for (const comandaId of processedComandaIds) {
+          this.reconciledComandaIds.delete(comandaId);
+        }
+        if (typeof console !== 'undefined') {
+          console.warn('[FirebasePosRepository] Inventory reconciliation failed:', err);
+        }
+      })
+      .finally(() => {
+        this.isReconcilingDeductions = false;
+      });
   }
 
   private mergeRemoteLocationsWithPendingAlerts(
@@ -1181,12 +1206,17 @@ export class FirebasePosRepository implements PosRepository {
   async acknowledgeKitchenReady(locationId: string): Promise<void> {
     this.pendingReadyAlertIds.delete(locationId);
     await this.local.acknowledgeKitchenReady(locationId);
+    const updatedLoc = this.local.getState().locations.find((l) => l.id === locationId);
     this.commitNonBlocking(
-      updateDoc(doc(this.db, 'locations', locationId), { kitchenReadyAlert: false }),
+      updateDoc(doc(this.db, 'locations', locationId), {
+        kitchenReadyAlert: false,
+        updatedAt: updatedLoc?.updatedAt ?? new Date().toISOString(),
+      }),
     );
   }
 
   async requestCheck(locationId: string): Promise<void> {
+    this.pendingReadyAlertIds.delete(locationId);
     await this.local.requestCheck(locationId);
     const loc = this.local.getState().locations.find((l) => l.id === locationId);
     if (loc) {
@@ -1263,6 +1293,23 @@ export class FirebasePosRepository implements PosRepository {
     }
 
     this.commitNonBlocking(batch.commit());
+  }
+
+  async updateOrderCustomerFiscal(
+    orderId: string,
+    customerFiscal: CustomerFiscalInfo | null,
+  ): Promise<Order> {
+    const updated = await this.local.updateOrderCustomerFiscal(orderId, customerFiscal);
+    const patch: Record<string, unknown> = {
+      customerFiscal: updated.customerFiscal ?? null,
+    };
+    if (this.isAdminWriter() && updated.preFactura) {
+      patch.preFactura = stripUndefined(updated.preFactura);
+    }
+    this.commitNonBlocking(
+      setDoc(doc(this.db, 'orders', updated.id), patch, { merge: true }),
+    );
+    return updated;
   }
 
   async settleOrder(orderId: string, payments: PaymentEntry[]): Promise<Order> {
@@ -1432,11 +1479,28 @@ export class FirebasePosRepository implements PosRepository {
     return saved;
   }
 
+  async deleteUser(userId: string): Promise<void> {
+    if (!this.isAdminWriter()) {
+      throw new Error('Solo Caja / Admin puede eliminar usuarios.');
+    }
+    await this.local.deleteUser(userId);
+    this.commitNonBlocking(deleteDoc(doc(this.db, 'users', userId)));
+  }
+
   async savePrinterConfig(printer: PrinterConfig): Promise<void> {
     await this.local.savePrinterConfig(printer);
     const state = this.local.getState();
     const normalizedPrinter: PrinterConfig = {
       restaurantName: printer.restaurantName,
+      ...(printer.restaurantRif?.trim()
+        ? { restaurantRif: printer.restaurantRif.trim() }
+        : {}),
+      ...(printer.restaurantAddress?.trim()
+        ? { restaurantAddress: printer.restaurantAddress.trim() }
+        : {}),
+      ...(printer.restaurantPhone?.trim()
+        ? { restaurantPhone: printer.restaurantPhone.trim() }
+        : {}),
       ip: printer.ip,
       port: printer.port,
       autoPrintFromKitchen: printer.autoPrintFromKitchen,
@@ -1464,12 +1528,23 @@ export class FirebasePosRepository implements PosRepository {
   }
 
   async createPreCuentaPrintJob(orderId: string): Promise<PrintJob> {
+    const prevPendingComandaIds = new Set(
+      this.local
+        .getState()
+        .comandas.filter(
+          (c) => c.orderId === orderId && c.status !== 'lista' && c.isVoidAlert !== true,
+        )
+        .map((c) => c.id),
+    );
     const job = await this.local.createPreCuentaPrintJob(orderId);
     const state = this.local.getState();
     const order = state.orders.find((o) => o.id === orderId);
     const location = order
       ? state.locations.find((l) => l.id === order.locationId)
       : undefined;
+    if (location) {
+      this.pendingReadyAlertIds.delete(location.id);
+    }
 
     const batch = writeBatch(this.db);
     batch.set(doc(this.db, 'printJobs', job.id), stripUndefined(job), { merge: true });
@@ -1480,6 +1555,19 @@ export class FirebasePosRepository implements PosRepository {
       batch.set(doc(this.db, 'locations', location.id), stripUndefined(location), {
         merge: true,
       });
+    }
+    for (const comanda of state.comandas) {
+      if (prevPendingComandaIds.has(comanda.id)) {
+        batch.set(
+          doc(this.db, 'comandas', comanda.id),
+          {
+            status: comanda.status,
+            updatedAt: comanda.updatedAt,
+            ...(comanda.completedAt ? { completedAt: comanda.completedAt } : {}),
+          },
+          { merge: true },
+        );
+      }
     }
     this.commitNonBlocking(batch.commit());
     return job;

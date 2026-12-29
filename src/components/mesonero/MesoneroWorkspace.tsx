@@ -2,7 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { BellRing, Clock, ReceiptText, Umbrella, UtensilsCrossed, WifiOff } from 'lucide-react';
 import { usePos } from '../../store/PosProvider';
 import type { Location, Zone } from '../../types/pos';
-import { getElapsedMinutes } from '../timeUtils';
+import {
+  getElapsedMinutes,
+  getWaiterBadgeClass,
+  isLocationKitchenReady,
+} from '../timeUtils';
 import { OrderComposer } from './OrderComposer';
 
 const STATUS_BADGES: Record<Location['status'], { label: string; className: string }> = {
@@ -47,24 +51,40 @@ export function MesoneroWorkspace() {
     [state.locations],
   );
 
+  const userNameById = useMemo(
+    () => new Map(state.users.map((u) => [u.id, u.name])),
+    [state.users],
+  );
+
+  const orderedMesoneroIds = useMemo(
+    () =>
+      state.users
+        .filter((u) => u.role === 'mesonero')
+        .map((u) => u.id)
+        .sort(),
+    [state.users],
+  );
+
   const openOrderById = useMemo(() => {
-    const map = new Map<string, { openedAt: string }>();
+    const map = new Map<string, { openedAt: string; waiterId: string; waiterName: string }>();
     for (const order of state.orders) {
       if (order.status === 'abierta') {
-        map.set(order.id, { openedAt: order.openedAt });
+        map.set(order.id, {
+          openedAt: order.openedAt,
+          waiterId: order.waiterId,
+          waiterName: userNameById.get(order.waiterId) ?? order.waiterName,
+        });
       }
     }
     return map;
-  }, [state.orders]);
+  }, [state.orders, userNameById]);
 
   const visibleLocations = activeZone === 'mesas' ? mesas : toldos;
 
   const readyLocations = useMemo(
     () =>
-      state.locations.filter(
-        (loc) => loc.status !== 'libre' && loc.kitchenReadyAlert === true,
-      ),
-    [state.locations],
+      state.locations.filter((loc) => isLocationKitchenReady(loc, state.comandas)),
+    [state.comandas, state.locations],
   );
 
   const selectedLocation = useMemo(
@@ -203,32 +223,50 @@ export function MesoneroWorkspace() {
                       </span>
                     </div>
 
-                    <div className="space-y-1">
-                      {elapsedMin !== null && loc.status !== 'libre' && (
-                        <div className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F2A36]/75 tabular-nums">
-                          <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>{elapsedMin} min</span>
-                        </div>
-                      )}
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {isLocationKitchenReady(loc, state.comandas) && (
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#047857] text-white text-[11px] font-bold">
+                            <BellRing className="h-3 w-3" aria-hidden="true" />
+                            <span>Listo en cocina</span>
+                          </div>
+                        )}
 
-                      {loc.status !== 'libre' && loc.kitchenReadyAlert && (
-                        <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#047857] text-white text-[11px] font-bold">
-                          <BellRing className="h-3 w-3" aria-hidden="true" />
-                          <span>Listo en cocina</span>
-                        </div>
-                      )}
+                        {loc.status !== 'libre' && loc.preFacturaReady && (
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0E7490] text-white text-[11px] font-bold">
+                            <ReceiptText className="h-3 w-3" aria-hidden="true" />
+                            <span>Pre-factura lista</span>
+                          </div>
+                        )}
 
-                      {loc.status !== 'libre' && loc.preFacturaReady && (
-                        <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0E7490] text-white text-[11px] font-bold">
-                          <ReceiptText className="h-3 w-3" aria-hidden="true" />
-                          <span>Pre-factura lista</span>
-                        </div>
-                      )}
+                        {loc.pendingSync && (
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#B45309]/15 border border-[#B45309]/35 text-[#78350F] text-[11px] font-bold">
+                            <WifiOff className="h-3 w-3" aria-hidden="true" />
+                            <span>Pendiente Wi-Fi</span>
+                          </div>
+                        )}
+                      </div>
 
-                      {loc.pendingSync && (
-                        <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#B45309]/15 border border-[#B45309]/35 text-[#78350F] text-[11px] font-bold">
-                          <WifiOff className="h-3 w-3" aria-hidden="true" />
-                          <span>Pendiente Wi-Fi</span>
+                      {loc.status !== 'libre' && (elapsedMin !== null || activeOrder?.waiterName) && (
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          {elapsedMin !== null ? (
+                            <span className="shrink-0 inline-flex items-center gap-1 font-semibold text-[#0F2A36]/75 tabular-nums">
+                              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{elapsedMin} min</span>
+                            </span>
+                          ) : (
+                            <span />
+                          )}
+                          {activeOrder?.waiterName && (
+                            <span
+                              className={`max-w-[65%] truncate text-right text-xs font-extrabold ${getWaiterBadgeClass(
+                                activeOrder.waiterId || activeOrder.waiterName,
+                                orderedMesoneroIds,
+                              )}`}
+                            >
+                              {activeOrder.waiterName}
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>

@@ -380,27 +380,17 @@ export function CocinaWorkspace() {
                       </button>
                     )}
 
-                    {viewMode === 'cola' && !isVoidAlert && comanda.status === 'pendiente' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleAdvanceStatus(comanda.id, 'en_preparacion')}
-                        className="w-full min-h-12 px-4 rounded-xl bg-[#B45309] hover:bg-[#92400E] text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
-                      >
-                        <Flame className="h-4 w-4" aria-hidden="true" />
-                        <span>En preparación</span>
-                      </button>
-                    )}
-
                     {viewMode === 'cola' &&
                       !isVoidAlert &&
-                      comanda.status === 'en_preparacion' && (
+                      (comanda.status === 'pendiente' ||
+                        comanda.status === 'en_preparacion') && (
                         <button
                           type="button"
                           onClick={() => void handleAdvanceStatus(comanda.id, 'lista')}
                           className="w-full min-h-12 px-4 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
                         >
                           <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                          <span>Marcar Listo</span>
+                          <span>Listo para retirar</span>
                         </button>
                       )}
                   </div>

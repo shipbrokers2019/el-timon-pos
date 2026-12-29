@@ -64,16 +64,16 @@ describe('Caja / Admin Complete Suite & App Wiring', () => {
 
     // Open Mesa 1 account detail (regex avoids matching Mesa 10)
     const mesa1Tile = await screen.findByRole('button', { name: /^Mesa 1\b/i });
-    expect(within(mesa1Tile).getByText(/\$12\.76/)).toBeInTheDocument();
+    expect(within(mesa1Tile).getByText(/\$12,76/)).toBeInTheDocument();
     await user.click(mesa1Tile);
 
     // Open CheckoutModal
     await user.click(await screen.findByRole('button', { name: /Cobrar y Cerrar Cuenta/i }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getAllByText(/\$11\.00/).length).toBeGreaterThan(0);
-    expect(within(dialog).getAllByText(/\$1\.76/).length).toBeGreaterThan(0);
-    expect(within(dialog).getAllByText(/\$12\.76/).length).toBeGreaterThan(0);
-    expect(within(dialog).getAllByText(/Bs\s*669\.90/).length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText(/\$11,00/).length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText(/\$1,76/).length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText(/\$12,76/).length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText(/Bs\s*669,90/).length).toBeGreaterThan(0);
 
     // Confirm button disabled before payment settles
     const confirmBtn = within(dialog).getByRole('button', {
@@ -88,8 +88,8 @@ describe('Caja / Admin Complete Suite & App Wiring', () => {
     await user.type(amountInput, '6');
     await user.click(within(dialog).getByRole('button', { name: /Agregar pago/i }));
 
-    // Subtotal $11.00 + IVA 16% ($1.76) = $12.76; after $6.00 Zelle remaining is $6.76 / Bs 354.90
-    expect(within(dialog).getAllByText(/\$6\.76/).length).toBeGreaterThan(0);
+    // Subtotal $11,00 + IVA 16% ($1,76) = $12,76; after $6,00 Zelle remaining is $6,76 / Bs 354,90
+    expect(within(dialog).getAllByText(/\$6,76/).length).toBeGreaterThan(0);
 
     // Select Débito / Punto de venta and use "Pagar restante"
     await user.click(
@@ -116,12 +116,12 @@ describe('Caja / Admin Complete Suite & App Wiring', () => {
     await user.click(screen.getByRole('button', { name: /Cierre de Caja/i }));
     const zelleRow = (await screen.findByText(/^Zelle$/)).closest('tr');
     expect(zelleRow).not.toBeNull();
-    expect(within(zelleRow!).getByText(/\$6\.00/)).toBeInTheDocument();
+    expect(within(zelleRow!).getByText(/\$6,00/)).toBeInTheDocument();
 
     const debitoRow = screen.getByText(/Débito \/ Punto de venta/i).closest('tr');
     expect(debitoRow).not.toBeNull();
-    expect(within(debitoRow!).getByText(/\$6\.76/)).toBeInTheDocument();
-    expect(within(debitoRow!).getByText(/Bs\s*354\.90/)).toBeInTheDocument();
+    expect(within(debitoRow!).getByText(/\$6,76/)).toBeInTheDocument();
+    expect(within(debitoRow!).getByText(/Bs\s*354,90/)).toBeInTheDocument();
   });
 
   it('3. Inventario y Recetas displays deducted Carne molida stock (4.8 kg) and allows registering a restock entry', async () => {
@@ -365,5 +365,45 @@ describe('Caja / Admin Complete Suite & App Wiring', () => {
     await waitFor(() => {
       expect(screen.queryByText(/¡Orden lista en cocina!/i)).not.toBeInTheDocument();
     });
+  });
+
+  it('9. Settings allows deleting a created user after confirmation and protects the active admin session', async () => {
+    const user = userEvent.setup({ delay: null });
+    const repo = new LocalPosRepository();
+    await repo.saveUser({
+      name: 'Pedro',
+      role: 'mesonero',
+      pin: '9999',
+      active: true,
+    });
+
+    renderApp(repo);
+    await enterPin(user, '0000');
+
+    await user.click(await screen.findByRole('button', { name: /Configuración/i }));
+
+    // Current active admin (PIN 0000) cannot be deleted
+    const currentAdmin = repo.getState().users.find((u) => u.pin === '0000')!;
+    const adminDeleteBtn = await screen.findByRole('button', {
+      name: new RegExp(`Eliminar a ${currentAdmin.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i'),
+    });
+    expect(adminDeleteBtn).toBeDisabled();
+
+    // Cancel confirmation keeps Pedro
+    const pedroDeleteBtn = screen.getByRole('button', { name: /Eliminar a Pedro/i });
+    expect(pedroDeleteBtn).toBeEnabled();
+    await user.click(pedroDeleteBtn);
+    expect(screen.getByText(/¿Eliminar a Pedro\?/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Cancelar$/i }));
+    expect(screen.getByText('Pedro')).toBeInTheDocument();
+
+    // Confirm deletion removes Pedro
+    await user.click(screen.getByRole('button', { name: /Eliminar a Pedro/i }));
+    await user.click(screen.getByRole('button', { name: /Sí, eliminar/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('Pedro')).not.toBeInTheDocument();
+    });
+    expect(repo.getState().users.some((u) => u.name === 'Pedro')).toBe(false);
   });
 });

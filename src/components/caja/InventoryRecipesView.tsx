@@ -15,6 +15,7 @@ import { usePos } from '../../store/PosProvider';
 import type {
   Ingredient,
   InventoryMovementType,
+  MenuCategory,
   MenuItem,
   RecipeLine,
   Unit,
@@ -23,6 +24,13 @@ import type {
 type InventorySubTab = 'insumos' | 'recetas';
 
 const ALL_UNITS: readonly Unit[] = ['g', 'kg', 'ml', 'L', 'unidad'];
+const MENU_CATEGORIES: readonly MenuCategory[] = [
+  'Platos',
+  'Entradas',
+  'Bebidas',
+  'Cócteles',
+  'Extras',
+];
 
 const MOVEMENT_BADGE: Record<InventoryMovementType, { label: string; className: string }> = {
   venta: { label: 'Venta', className: 'bg-[#0E7490]/12 text-[#0E7490]' },
@@ -82,6 +90,7 @@ export function InventoryRecipesView() {
 
   // Recipe editor state
   const [editingMenuItemId, setEditingMenuItemId] = useState<string | null>(null);
+  const [draftCategory, setDraftCategory] = useState<MenuCategory>('Platos');
   const [draftRecipe, setDraftRecipe] = useState<RecipeLine[]>([]);
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -226,6 +235,7 @@ export function InventoryRecipesView() {
 
   const handleStartEditRecipe = (item: MenuItem) => {
     setEditingMenuItemId(item.id);
+    setDraftCategory(item.category);
     setDraftRecipe(item.recipe.map((line) => ({ ...line })));
     setErrorMessage(null);
     setFeedbackMessage(null);
@@ -277,9 +287,9 @@ export function InventoryRecipesView() {
     }
     setErrorMessage(null);
     try {
-      await saveMenuItem({ ...item, recipe: draftRecipe });
+      await saveMenuItem({ ...item, category: draftCategory, recipe: draftRecipe });
       setEditingMenuItemId(null);
-      setFeedbackMessage(`Receta de "${item.name}" guardada.`);
+      setFeedbackMessage(`Receta y categoría de "${item.name}" guardadas (${draftCategory}).`);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'No se pudo guardar la receta.');
     }
@@ -869,10 +879,28 @@ export function InventoryRecipesView() {
                   {/* Inline Recipe Editor */}
                   {isEditing && (
                     <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <h4 className="text-xs font-bold text-[#0F2A36]">
-                          Ingredientes del escandallo
-                        </h4>
+                      <div className="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b border-[#E5DFD3]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label
+                            htmlFor={`recipe-category-${item.id}`}
+                            className="text-xs font-bold text-[#0F2A36]"
+                          >
+                            Categoría del plato:
+                          </label>
+                          <select
+                            id={`recipe-category-${item.id}`}
+                            value={draftCategory}
+                            onChange={(e) => setDraftCategory(e.target.value as MenuCategory)}
+                            className="min-h-11 px-3 rounded-xl border border-[#E5DFD3] bg-white text-sm font-semibold text-[#0F2A36]"
+                          >
+                            {MENU_CATEGORIES.map((cat) => (
+                              <option key={cat} value={cat}>
+                                {cat}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
                         <button
                           type="button"
                           onClick={handleAddRecipeRow}
@@ -882,6 +910,10 @@ export function InventoryRecipesView() {
                           <span>Agregar ingrediente</span>
                         </button>
                       </div>
+
+                      <h4 className="text-xs font-bold text-[#0F2A36]">
+                        Ingredientes del escandallo
+                      </h4>
 
                       {draftRecipe.length === 0 ? (
                         <p className="text-xs text-[#0F2A36]/65">

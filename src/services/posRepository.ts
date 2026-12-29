@@ -1,6 +1,7 @@
 import {
   calculateOrderBreakdown,
   calculatePaymentSummary,
+  getOrdersForActiveShift,
   roundMoney,
   summarizePaymentsByMethod,
 } from '../domain/currency';
@@ -12,6 +13,7 @@ import {
 import type {
   Comanda,
   ComandaStatus,
+  CustomerFiscalInfo,
   Ingredient,
   InventoryMovement,
   MenuItem,
@@ -44,6 +46,7 @@ export interface SubmitComandaInput {
   waiterId: string;
   waiterName: string;
   items: Array<{ menuItemId: string; quantity: number; notes: string }>;
+  customerFiscal?: CustomerFiscalInfo | null;
   isOffline?: boolean;
 }
 
@@ -76,6 +79,10 @@ export interface PosRepository {
     reason: string,
     adminUser: Pick<UserProfile, 'id' | 'name'>,
   ): Promise<void>;
+  updateOrderCustomerFiscal(
+    orderId: string,
+    customerFiscal: CustomerFiscalInfo | null,
+  ): Promise<Order>;
   settleOrder(orderId: string, payments: PaymentEntry[]): Promise<Order>;
   openShift(userId: string): Promise<Shift>;
   closeShift(userId: string, notes?: string): Promise<CloseShiftResult>;
@@ -91,6 +98,7 @@ export interface PosRepository {
   toggleMenuOutOfStock(menuItemId: string, outOfStock?: boolean): Promise<MenuItem>;
   updateExchangeRate(rate: number, source?: string): Promise<void>;
   saveUser(user: Omit<UserProfile, 'id'> & { id?: string }): Promise<UserProfile>;
+  deleteUser(userId: string): Promise<void>;
   savePrinterConfig(printer: PrinterConfig): Promise<void>;
   createPreCuentaPrintJob(orderId: string): Promise<PrintJob>;
   createTestPrintJob(): Promise<PrintJob>;
@@ -107,6 +115,27 @@ interface BroadcastSyncMessage {
   sourceId: string;
   state: PosState;
   offlineQueue: string[];
+}
+
+function normalizeCustomerFiscal(
+  cf: CustomerFiscalInfo | null | undefined,
+): CustomerFiscalInfo | null {
+  if (!cf) {
+    return null;
+  }
+  const name = cf.name?.trim() || '';
+  const docId = cf.docId?.trim() || '';
+  const phone = cf.phone?.trim() || '';
+  const address = cf.address?.trim() || '';
+  if (!name && !docId && !phone && !address) {
+    return null;
+  }
+  return {
+    ...(name ? { name } : {}),
+    ...(docId ? { docId } : {}),
+    ...(phone ? { phone } : {}),
+    ...(address ? { address } : {}),
+  };
 }
 
 function createId(prefix: string): string {
@@ -414,6 +443,11 @@ export class LocalPosRepository implements PosRepository {
       this.state.settings.exchangeRate,
     );
 
+    const normalizedFiscal =
+      input.customerFiscal !== undefined
+        ? normalizeCustomerFiscal(input.customerFiscal)
+        : order.customerFiscal;
+
     const updatedOrder: Order = {
       ...order,
       waiterId: input.waiterId,
@@ -426,6 +460,7 @@ export class LocalPosRepository implements PosRepository {
       totalUsd: breakdown.totalUsd,
       totalBs: breakdown.totalBs,
       exchangeRate: this.state.settings.exchangeRate,
+      ...(normalizedFiscal !== undefined ? { customerFiscal: normalizedFiscal } : {}),
     };
 
     // Deduct recipe ingredients for ALL items in the round (kitchen & bar/extras)
@@ -602,8 +637,28 @@ export class LocalPosRepository implements PosRepository {
   }
 
   async acknowledgeKitchenReady(locationId: string): Promise<void> {
-    const updatedLocations = this.state.locations.map((loc) =>
-      loc.id === locationId ? { ...loc, kitchenReadyAlert: false } : loc,
+    const loc = this.state.locations.find((entry) => entry.id === locationId);
+    let maxReadyMs = 0;
+    if (loc?.activeOrderId) {
+      for (const comanda of this.state.comandas) {
+        if (
+          comanda.orderId === loc.activeOrderId &&
+          comanda.isVoidAlert !== true &&
+          comanda.status === 'lista'
+        ) {
+          const readyMs = Date.parse(comanda.completedAt ?? comanda.updatedAt);
+          if (!Number.isNaN(readyMs) && readyMs > maxReadyMs) {
+            maxReadyMs = readyMs;
+          }
+        }
+      }
+    }
+    const ackIso = new Date(Math.max(Date.now(), maxReadyMs + 1000)).toISOString();
+
+    const updatedLocations = this.state.locations.map((entry) =>
+      entry.id === locationId
+        ? { ...entry, kitchenReadyAlert: false, updatedAt: ackIso }
+        : entry,
     );
 
     this.commit({
@@ -622,7 +677,9 @@ export class LocalPosRepository implements PosRepository {
     }
 
     const updatedLocations = this.state.locations.map((loc) =>
-      loc.id === locationId ? { ...loc, status: 'por_cobrar' as const } : loc,
+      loc.id === locationId
+        ? { ...loc, status: 'por_cobrar' as const, kitchenReadyAlert: false }
+        : loc,
     );
 
     this.commit({
@@ -777,6 +834,34 @@ export class LocalPosRepository implements PosRepository {
     });
   }
 
+  async updateOrderCustomerFiscal(
+    orderId: string,
+    customerFiscal: CustomerFiscalInfo | null,
+  ): Promise<Order> {
+    const order = this.state.orders.find((o) => o.id === orderId);
+    if (!order) {
+      throw new Error(`Orden no encontrada: ${orderId}`);
+    }
+    const normalized = normalizeCustomerFiscal(customerFiscal);
+    const updatedOrder: Order = {
+      ...order,
+      customerFiscal: normalized,
+      ...(order.preFactura
+        ? {
+            preFactura: {
+              ...order.preFactura,
+              customerFiscal: normalized,
+            },
+          }
+        : {}),
+    };
+    this.commit({
+      ...this.state,
+      orders: this.state.orders.map((o) => (o.id === orderId ? updatedOrder : o)),
+    });
+    return updatedOrder;
+  }
+
   async settleOrder(orderId: string, payments: PaymentEntry[]): Promise<Order> {
     const order = this.state.orders.find((o) => o.id === orderId);
     if (!order) {
@@ -797,7 +882,7 @@ export class LocalPosRepository implements PosRepository {
 
     const nowIso = new Date().toISOString();
     const activeShift = this.state.shifts.find((s) => s.status === 'abierto');
-    const resolvedShiftId = order.shiftId || activeShift?.id || '';
+    const resolvedShiftId = activeShift?.id || order.shiftId || '';
 
     const closedOrder: Order = {
       ...order,
@@ -822,8 +907,10 @@ export class LocalPosRepository implements PosRepository {
       if (shift.status !== 'abierto' || shift.id !== resolvedShiftId) {
         return shift;
       }
-      const shiftOrders = updatedOrders.filter(
-        (o) => o.status === 'cerrada' && o.shiftId === shift.id,
+      const shiftOrders = getOrdersForActiveShift(
+        updatedOrders,
+        this.state.shifts,
+        shift,
       );
       return {
         ...shift,
@@ -906,8 +993,10 @@ export class LocalPosRepository implements PosRepository {
     }
 
     const nowIso = new Date().toISOString();
-    const shiftOrders = this.state.orders.filter(
-      (o) => o.status === 'cerrada' && o.shiftId === openShift.id,
+    const shiftOrders = getOrdersForActiveShift(
+      this.state.orders,
+      this.state.shifts,
+      openShift,
     );
 
     const closedShift: Shift = {
@@ -1122,6 +1211,27 @@ export class LocalPosRepository implements PosRepository {
     return saved;
   }
 
+  async deleteUser(userId: string): Promise<void> {
+    const target = this.state.users.find((u) => u.id === userId);
+    if (!target) {
+      throw new Error('Usuario no encontrado');
+    }
+
+    if (target.role === 'caja_admin' && target.active) {
+      const hasOtherActiveAdmin = this.state.users.some(
+        (u) => u.id !== userId && u.role === 'caja_admin' && u.active,
+      );
+      if (!hasOtherActiveAdmin) {
+        throw new Error('No se puede eliminar el último administrador activo.');
+      }
+    }
+
+    this.commit({
+      ...this.state,
+      users: this.state.users.filter((u) => u.id !== userId),
+    });
+  }
+
   async savePrinterConfig(printer: PrinterConfig): Promise<void> {
     this.commit({
       ...this.state,
@@ -1154,12 +1264,23 @@ export class LocalPosRepository implements PosRepository {
         subtotalUsd: roundMoney(item.quantity * item.unitPriceUsd),
       }));
 
+    const printer = this.state.settings.printer;
     const preFactura: PreFacturaSnapshot = {
       id: createId('pref'),
       orderId: order.id,
       locationId: order.locationId,
       locationLabel: order.locationLabel,
-      restaurantName: this.state.settings.printer.restaurantName,
+      restaurantName: printer.restaurantName,
+      ...(printer.restaurantRif?.trim()
+        ? { restaurantRif: printer.restaurantRif.trim() }
+        : {}),
+      ...(printer.restaurantAddress?.trim()
+        ? { restaurantAddress: printer.restaurantAddress.trim() }
+        : {}),
+      ...(printer.restaurantPhone?.trim()
+        ? { restaurantPhone: printer.restaurantPhone.trim() }
+        : {}),
+      ...(order.customerFiscal ? { customerFiscal: order.customerFiscal } : {}),
       items: activeItems,
       subtotalUsd: breakdown.subtotalUsd,
       subtotalBs: breakdown.subtotalBs,
@@ -1178,7 +1299,10 @@ export class LocalPosRepository implements PosRepository {
       title: `Precuenta · ${order.locationLabel}`,
       payload: {
         type: 'precuenta',
-        restaurantName: this.state.settings.printer.restaurantName,
+        restaurantName: printer.restaurantName,
+        restaurantRif: printer.restaurantRif,
+        restaurantAddress: printer.restaurantAddress,
+        restaurantPhone: printer.restaurantPhone,
         order,
         exchangeRate: rate,
         timestampIso: nowIso,
@@ -1191,14 +1315,27 @@ export class LocalPosRepository implements PosRepository {
     );
     const updatedLocations = this.state.locations.map((loc) =>
       loc.id === order.locationId && order.status === 'abierta'
-        ? { ...loc, preFacturaReady: true }
+        ? { ...loc, preFacturaReady: true, kitchenReadyAlert: false }
         : loc,
+    );
+    const updatedComandas = this.state.comandas.map((comanda) =>
+      comanda.orderId === order.id &&
+      comanda.status !== 'lista' &&
+      comanda.isVoidAlert !== true
+        ? {
+            ...comanda,
+            status: 'lista' as const,
+            updatedAt: nowIso,
+            completedAt: comanda.completedAt ?? nowIso,
+          }
+        : comanda,
     );
 
     this.commit({
       ...this.state,
       orders: updatedOrders,
       locations: updatedLocations,
+      comandas: updatedComandas,
       printJobs: [...this.state.printJobs, printJob],
     });
 

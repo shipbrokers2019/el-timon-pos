@@ -14,6 +14,7 @@ export interface Location {
   pendingSync?: boolean;
   kitchenReadyAlert?: boolean;
   preFacturaReady?: boolean;
+  updatedAt?: string;
 }
 
 export type Unit = 'g' | 'kg' | 'ml' | 'L' | 'unidad';
@@ -109,12 +110,23 @@ export interface PaymentEntry {
   paidAt: string;
 }
 
+export interface CustomerFiscalInfo {
+  name?: string;
+  docId?: string;
+  phone?: string;
+  address?: string;
+}
+
 export interface PreFacturaSnapshot {
   id: string;
   orderId: string;
   locationId: string;
   locationLabel: string;
   restaurantName: string;
+  restaurantRif?: string;
+  restaurantAddress?: string;
+  restaurantPhone?: string;
+  customerFiscal?: CustomerFiscalInfo | null;
   items: Array<{
     id: string;
     name: string;
@@ -154,6 +166,7 @@ export interface Order {
   openedAt: string;
   closedAt?: string;
   preFactura?: PreFacturaSnapshot | null;
+  customerFiscal?: CustomerFiscalInfo | null;
 }
 
 export type InventoryMovementType =
@@ -200,6 +213,9 @@ export interface UserProfile {
 
 export interface PrinterConfig {
   restaurantName: string;
+  restaurantRif?: string;
+  restaurantAddress?: string;
+  restaurantPhone?: string;
   ip: string;
   port: number;
   autoPrintFromKitchen: boolean;

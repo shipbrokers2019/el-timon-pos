@@ -4,6 +4,7 @@ import type {
   PaymentCurrency,
   PaymentEntry,
   PaymentMethod,
+  Shift,
 } from '../types/pos';
 
 const SETTLEMENT_TOLERANCE_USD = 0.005;
@@ -31,6 +32,18 @@ export function roundMoney(value: number): number {
     return 0;
   }
   return value < 0 ? -absRounded : absRounded;
+}
+
+/**
+ * Formats a monetary amount using Venezuelan notation: `.` for thousands and `,` for decimals
+ * (e.g. `1339.8` -> `'1.339,80'`). Deterministic across browsers and Node ICU builds.
+ */
+export function formatAmountVE(value: number): string {
+  const rounded = roundMoney(value);
+  const sign = rounded < 0 ? '-' : '';
+  const [intPart, decPart] = Math.abs(rounded).toFixed(2).split('.');
+  const withThousands = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${sign}${withThousands},${decPart}`;
 }
 
 export function getMethodCurrency(method: PaymentMethod): PaymentCurrency {
@@ -237,4 +250,48 @@ export function summarizePaymentsByMethod(
   }
 
   return totals;
+}
+
+/**
+ * Returns all closed orders that belong to the active shift, including any order
+ * settled during this active shift that carried a stale/already-closed `shiftId`
+ * (e.g. opened from a Mesonero tablet without access to `/shifts`).
+ */
+export function getOrdersForActiveShift(
+  orders: Order[],
+  shifts: Shift[],
+  activeShift: Shift,
+): Order[] {
+  const shiftById = new Map(shifts.map((s) => [s.id, s]));
+  const activeOpenedMs = Date.parse(activeShift.openedAt);
+
+  return orders.filter((order) => {
+    if (order.status !== 'cerrada') {
+      return false;
+    }
+    if (order.shiftId === activeShift.id) {
+      return true;
+    }
+    if (!order.closedAt || Number.isNaN(activeOpenedMs)) {
+      return false;
+    }
+    const closedMs = Date.parse(order.closedAt);
+    if (Number.isNaN(closedMs) || closedMs < activeOpenedMs) {
+      return false;
+    }
+    if (!order.shiftId) {
+      return true;
+    }
+    const linkedShift = shiftById.get(order.shiftId);
+    if (!linkedShift) {
+      return true;
+    }
+    if (linkedShift.status === 'cerrado' && linkedShift.closedAt) {
+      const linkedClosedMs = Date.parse(linkedShift.closedAt);
+      if (!Number.isNaN(linkedClosedMs) && closedMs > linkedClosedMs) {
+        return true;
+      }
+    }
+    return false;
+  });
 }

@@ -143,15 +143,44 @@ describe('formatTicketText', () => {
     assertMaxLineWidth48(text);
     expect(text).toContain('Ceviche Mixto');
     expect(text).not.toContain('Langosta Anulada');
-    // Subtotal $24.00 + IVA 16% ($3.84) = Total $27.84 / Bs 1252.80 at 45.00 Bs/$
+    // Subtotal $24,00 + IVA 16% ($3,84) = Total $27,84 / Bs 1.252,80 at 45,00 Bs/$
     expect(text).toContain('Subtotal');
-    expect(text).toContain('24.00');
+    expect(text).toContain('24,00');
     expect(text).toContain('IVA (16%)');
-    expect(text).toContain('3.84');
-    expect(text).toContain('27.84');
-    expect(text).toContain('1252.80');
-    expect(text).toContain('45.00');
+    expect(text).toContain('3,84');
+    expect(text).toContain('27,84');
+    expect(text).toContain('1.252,80');
+    expect(text).toContain('45,00');
     expect(text).toContain('DOCUMENTO NO FISCAL');
+  });
+
+  it('formats precuenta with optional restaurant and customer fiscal fields within 48 columns', () => {
+    const text = formatTicketText({
+      type: 'precuenta',
+      restaurantName: 'El Timón Restaurante',
+      restaurantRif: 'J-12345678-9',
+      restaurantPhone: '0414-0000000',
+      restaurantAddress: 'Playa Los Canales, Lechería',
+      order: {
+        ...sampleOrder,
+        customerFiscal: {
+          name: 'Inversiones Playa C.A.',
+          docId: 'J-40123456-7',
+          phone: '0412-5551234',
+          address: 'Av. Principal, Lechería',
+        },
+      },
+      exchangeRate: 45,
+      timestampIso: '2026-11-25T15:30:00Z',
+    });
+
+    assertMaxLineWidth48(text);
+    expect(text).toContain('RIF: J-12345678-9');
+    expect(text).toContain('Tel: 0414-0000000');
+    expect(text).toContain('Cliente: Inversiones Playa C.A.');
+    expect(text).toContain('CI/RIF: J-40123456-7');
+    expect(text).toContain('Tel: 0412-5551234');
+    expect(text).toContain('Dir: Av. Principal, Lechería');
   });
 
   it('formats cierre with shift totals and all 4 payment methods within 48 columns', () => {
@@ -168,7 +197,8 @@ describe('formatTicketText', () => {
     expect(text).toContain('Efectivo USD');
     expect(text).toContain('Debito');
     expect(text).toContain('Efectivo Bs');
-    expect(text).toContain('150.00');
+    expect(text).toContain('150,00');
+    expect(text).toContain('6.750,00');
   });
 
   it('formats prueba ticket with IP and port within 48 columns', () => {

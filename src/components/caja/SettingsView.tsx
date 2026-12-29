@@ -9,6 +9,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Trash2,
   Users,
   UtensilsCrossed,
   X,
@@ -41,6 +42,7 @@ function formatTimestamp(iso: string): string {
 export function SettingsView() {
   const {
     state,
+    currentUser,
     isOnline,
     isSyncingBcvRate,
     bcvSyncError,
@@ -48,6 +50,7 @@ export function SettingsView() {
     updateExchangeRate,
     saveMenuItem,
     saveUser,
+    deleteUser,
     savePrinterConfig,
     createTestPrintJob,
     resetDemoData,
@@ -73,15 +76,25 @@ export function SettingsView() {
   const [newUserRole, setNewUserRole] = useState<Role>('mesonero');
   const [newUserPin, setNewUserPin] = useState('');
 
-  // Inline user editing
+  // Inline user editing & deletion
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [editUserName, setEditUserName] = useState('');
   const [editUserRole, setEditUserRole] = useState<Role>('mesonero');
   const [editUserPin, setEditUserPin] = useState('');
+  const [confirmingDeleteUserId, setConfirmingDeleteUserId] = useState<string | null>(null);
 
-  // Printer config form
+  // Printer & restaurant fiscal config form
   const [restaurantName, setRestaurantName] = useState(
     state.settings.printer.restaurantName,
+  );
+  const [restaurantRif, setRestaurantRif] = useState(
+    state.settings.printer.restaurantRif ?? '',
+  );
+  const [restaurantPhone, setRestaurantPhone] = useState(
+    state.settings.printer.restaurantPhone ?? '',
+  );
+  const [restaurantAddress, setRestaurantAddress] = useState(
+    state.settings.printer.restaurantAddress ?? '',
   );
   const [printerIp, setPrinterIp] = useState(state.settings.printer.ip);
   const [printerPort, setPrinterPort] = useState(String(state.settings.printer.port));
@@ -94,6 +107,9 @@ export function SettingsView() {
 
   useEffect(() => {
     setRestaurantName(state.settings.printer.restaurantName);
+    setRestaurantRif(state.settings.printer.restaurantRif ?? '');
+    setRestaurantPhone(state.settings.printer.restaurantPhone ?? '');
+    setRestaurantAddress(state.settings.printer.restaurantAddress ?? '');
     setPrinterIp(state.settings.printer.ip);
     setPrinterPort(String(state.settings.printer.port));
     setAutoPrintKitchen(state.settings.printer.autoPrintFromKitchen);
@@ -164,6 +180,17 @@ export function SettingsView() {
       );
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'No se pudo actualizar el producto.');
+    }
+  };
+
+  const handleChangeMenuCategory = async (item: MenuItem, category: MenuCategory) => {
+    setErrorMessage(null);
+    setFeedbackMessage(null);
+    try {
+      await saveMenuItem({ ...item, category });
+      setFeedbackMessage(`Categoría de "${item.name}" cambiada a ${category}.`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'No se pudo cambiar la categoría.');
     }
   };
 
@@ -239,6 +266,7 @@ export function SettingsView() {
   const startEditUser = (user: UserProfile) => {
     setErrorMessage(null);
     setFeedbackMessage(null);
+    setConfirmingDeleteUserId(null);
     setEditingUserId(user.id);
     setEditUserName(user.name);
     setEditUserRole(user.role);
@@ -247,6 +275,42 @@ export function SettingsView() {
 
   const cancelEditUser = () => {
     setEditingUserId(null);
+  };
+
+  const activeAdminCount = state.users.filter(
+    (u) => u.role === 'caja_admin' && u.active,
+  ).length;
+
+  const getDeleteBlockedReason = (user: UserProfile): string | null => {
+    if (currentUser?.id === user.id) {
+      return 'No puedes eliminar tu propia sesión activa.';
+    }
+    if (user.role === 'caja_admin' && user.active && activeAdminCount <= 1) {
+      return 'No se puede eliminar el último administrador activo.';
+    }
+    return null;
+  };
+
+  const handleDeleteUser = async (user: UserProfile) => {
+    setErrorMessage(null);
+    setFeedbackMessage(null);
+    const blockedReason = getDeleteBlockedReason(user);
+    if (blockedReason) {
+      setErrorMessage(blockedReason);
+      setConfirmingDeleteUserId(null);
+      return;
+    }
+    try {
+      await deleteUser(user.id);
+      if (editingUserId === user.id) {
+        setEditingUserId(null);
+      }
+      setConfirmingDeleteUserId(null);
+      setFeedbackMessage(`Usuario "${user.name}" eliminado.`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'No se pudo eliminar el usuario.');
+      setConfirmingDeleteUserId(null);
+    }
   };
 
   const handleSaveEditUser = async (user: UserProfile) => {
@@ -286,12 +350,15 @@ export function SettingsView() {
     try {
       await savePrinterConfig({
         restaurantName: restaurantName.trim(),
+        ...(restaurantRif.trim() ? { restaurantRif: restaurantRif.trim() } : {}),
+        ...(restaurantPhone.trim() ? { restaurantPhone: restaurantPhone.trim() } : {}),
+        ...(restaurantAddress.trim() ? { restaurantAddress: restaurantAddress.trim() } : {}),
         ip: printerIp.trim(),
         port,
         autoPrintFromKitchen: autoPrintKitchen,
         lanFallbackEnabled: lanFallback,
       });
-      setFeedbackMessage('Configuración de impresora 80 mm guardada.');
+      setFeedbackMessage('Configuración del restaurante e impresora 80 mm guardada.');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'No se pudo guardar la impresora.');
     }
@@ -510,8 +577,21 @@ export function SettingsView() {
                   return (
                     <tr key={item.id}>
                       <td className="py-2.5 px-4 font-bold text-[#0F2A36]">{item.name}</td>
-                      <td className="py-2.5 px-4 text-xs font-semibold text-[#0F2A36]/75">
-                        {item.category}
+                      <td className="py-2.5 px-4">
+                        <select
+                          aria-label={`Categoría de ${item.name}`}
+                          value={item.category}
+                          onChange={(e) =>
+                            void handleChangeMenuCategory(item, e.target.value as MenuCategory)
+                          }
+                          className="min-h-12 px-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] text-xs font-bold text-[#0F2A36]"
+                        >
+                          {CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
                       </td>
                       <td className="py-2.5 px-4">
                         <button
@@ -635,6 +715,8 @@ export function SettingsView() {
           <ul className="divide-y divide-[#E5DFD3] border border-[#E5DFD3] rounded-xl overflow-hidden">
             {state.users.map((u) => {
               const isEditing = editingUserId === u.id;
+              const isConfirmingDelete = confirmingDeleteUserId === u.id;
+              const deleteBlockedReason = getDeleteBlockedReason(u);
               return (
                 <li key={u.id} className="px-4 py-3 bg-white">
                   {isEditing ? (
@@ -722,28 +804,69 @@ export function SettingsView() {
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => startEditUser(u)}
-                          className="min-h-12 px-4 rounded-xl border border-[#0E7490]/35 bg-[#0E7490]/10 hover:bg-[#0E7490]/18 text-[#0E7490] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Editar</span>
-                        </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isConfirmingDelete ? (
+                          <>
+                            <span className="text-xs font-bold text-[#B91C1C]">
+                              ¿Eliminar a {u.name}?
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmingDeleteUserId(null)}
+                              className="min-h-12 px-3.5 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] text-xs font-bold text-[#0F2A36] cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteUser(u)}
+                              className="min-h-12 px-3.5 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Sí, eliminar</span>
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startEditUser(u)}
+                              className="min-h-12 px-4 rounded-xl border border-[#0E7490]/35 bg-[#0E7490]/10 hover:bg-[#0E7490]/18 text-[#0E7490] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Editar</span>
+                            </button>
 
-                        <button
-                          type="button"
-                          aria-pressed={u.active}
-                          onClick={() => void handleToggleUserActive(u)}
-                          className={`min-h-12 px-4 rounded-xl border text-xs font-bold cursor-pointer ${
-                            u.active
-                              ? 'bg-[#047857]/12 border-[#047857]/35 text-[#047857]'
-                              : 'bg-[#B91C1C]/12 border-[#B91C1C]/35 text-[#B91C1C]'
-                          }`}
-                        >
-                          {u.active ? 'Activo' : 'Inactivo'}
-                        </button>
+                            <button
+                              type="button"
+                              aria-pressed={u.active}
+                              onClick={() => void handleToggleUserActive(u)}
+                              className={`min-h-12 px-4 rounded-xl border text-xs font-bold cursor-pointer ${
+                                u.active
+                                  ? 'bg-[#047857]/12 border-[#047857]/35 text-[#047857]'
+                                  : 'bg-[#B91C1C]/12 border-[#B91C1C]/35 text-[#B91C1C]'
+                              }`}
+                            >
+                              {u.active ? 'Activo' : 'Inactivo'}
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={deleteBlockedReason !== null}
+                              title={deleteBlockedReason ?? `Eliminar a ${u.name}`}
+                              aria-label={`Eliminar a ${u.name}`}
+                              onClick={() => {
+                                setErrorMessage(null);
+                                setFeedbackMessage(null);
+                                setConfirmingDeleteUserId(u.id);
+                              }}
+                              className="min-h-12 px-3.5 rounded-xl border border-[#B91C1C]/35 bg-red-50 hover:bg-red-100 disabled:opacity-40 disabled:hover:bg-red-50 text-[#B91C1C] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Eliminar</span>
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   )}
@@ -754,11 +877,13 @@ export function SettingsView() {
         </div>
       </section>
 
-      {/* 4. Impresora Wi-Fi 80 mm */}
+      {/* 4. Datos Fiscales del Restaurante e Impresora Wi-Fi 80 mm */}
       <section className="bg-white border border-[#E5DFD3] rounded-2xl overflow-hidden">
         <div className="px-5 py-3.5 bg-[#F2EDE4] border-b border-[#E5DFD3] flex items-center gap-2">
           <Printer className="h-4 w-4 text-[#0E7490]" aria-hidden="true" />
-          <h2 className="text-base font-extrabold text-[#0F2A36]">Impresora Wi-Fi 80 mm</h2>
+          <h2 className="text-base font-extrabold text-[#0F2A36]">
+            Datos del Restaurante e Impresora Wi-Fi 80 mm
+          </h2>
         </div>
 
         <div className="p-5 space-y-4">
@@ -775,6 +900,60 @@ export function SettingsView() {
                 type="text"
                 value={restaurantName}
                 onChange={(e) => setRestaurantName(e.target.value)}
+                className="w-full min-h-12 px-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] text-sm font-semibold"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="printer-restaurant-rif"
+                className="block text-xs font-bold text-[#0F2A36] mb-1"
+              >
+                RIF del restaurante (opcional)
+              </label>
+              <input
+                id="printer-restaurant-rif"
+                type="text"
+                maxLength={40}
+                value={restaurantRif}
+                onChange={(e) => setRestaurantRif(e.target.value)}
+                placeholder="Ej. J-12345678-9"
+                className="w-full min-h-12 px-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] text-sm font-semibold tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="printer-restaurant-phone"
+                className="block text-xs font-bold text-[#0F2A36] mb-1"
+              >
+                Teléfono del restaurante (opcional)
+              </label>
+              <input
+                id="printer-restaurant-phone"
+                type="tel"
+                maxLength={40}
+                value={restaurantPhone}
+                onChange={(e) => setRestaurantPhone(e.target.value)}
+                placeholder="Ej. 0414-1234567"
+                className="w-full min-h-12 px-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] text-sm font-semibold tabular-nums"
+              />
+            </div>
+
+            <div className="sm:col-span-3">
+              <label
+                htmlFor="printer-restaurant-address"
+                className="block text-xs font-bold text-[#0F2A36] mb-1"
+              >
+                Dirección fiscal del restaurante (opcional)
+              </label>
+              <input
+                id="printer-restaurant-address"
+                type="text"
+                maxLength={200}
+                value={restaurantAddress}
+                onChange={(e) => setRestaurantAddress(e.target.value)}
+                placeholder="Ej. Playa Los Canales, Lechería, Edo. Anzoátegui"
                 className="w-full min-h-12 px-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] text-sm font-semibold"
               />
             </div>

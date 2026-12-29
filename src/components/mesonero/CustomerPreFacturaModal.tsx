@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { X } from 'lucide-react';
+import { formatAmountVE } from '../../domain/currency';
 import type { PreFacturaSnapshot } from '../../types/pos';
 import { BrandLogo } from '../BrandLogo';
 
@@ -43,6 +44,21 @@ export function CustomerPreFacturaModal({
               <h2 className="text-xl font-extrabold tracking-tight truncate">
                 {preFactura.restaurantName}
               </h2>
+              {(preFactura.restaurantRif || preFactura.restaurantPhone) && (
+                <p className="text-xs font-semibold text-white/85 tabular-nums">
+                  {[
+                    preFactura.restaurantRif ? `RIF: ${preFactura.restaurantRif}` : '',
+                    preFactura.restaurantPhone ? `Tel: ${preFactura.restaurantPhone}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              )}
+              {preFactura.restaurantAddress && (
+                <p className="text-[11px] font-medium text-white/80 leading-snug">
+                  {preFactura.restaurantAddress}
+                </p>
+              )}
               <p className="text-sm font-bold text-white/90">
                 Pre-factura · {preFactura.locationLabel}
               </p>
@@ -63,6 +79,41 @@ export function CustomerPreFacturaModal({
 
         {/* Itemized list */}
         <div className="p-6 overflow-y-auto space-y-5">
+          {preFactura.customerFiscal &&
+            (preFactura.customerFiscal.name ||
+              preFactura.customerFiscal.docId ||
+              preFactura.customerFiscal.phone ||
+              preFactura.customerFiscal.address) && (
+              <div className="p-4 rounded-2xl bg-white border border-[#E5DFD3] space-y-1 text-xs">
+                <p className="text-[11px] font-extrabold uppercase tracking-wide text-[#0E7490] mb-1">
+                  Datos del cliente
+                </p>
+                {preFactura.customerFiscal.name && (
+                  <p className="font-bold text-[#0F2A36]">
+                    Cliente: <span className="font-semibold">{preFactura.customerFiscal.name}</span>
+                  </p>
+                )}
+                {preFactura.customerFiscal.docId && (
+                  <p className="font-bold text-[#0F2A36] tabular-nums">
+                    Cédula / RIF:{' '}
+                    <span className="font-semibold">{preFactura.customerFiscal.docId}</span>
+                  </p>
+                )}
+                {preFactura.customerFiscal.phone && (
+                  <p className="font-bold text-[#0F2A36] tabular-nums">
+                    Teléfono:{' '}
+                    <span className="font-semibold">{preFactura.customerFiscal.phone}</span>
+                  </p>
+                )}
+                {preFactura.customerFiscal.address && (
+                  <p className="font-bold text-[#0F2A36]">
+                    Dirección:{' '}
+                    <span className="font-semibold">{preFactura.customerFiscal.address}</span>
+                  </p>
+                )}
+              </div>
+            )}
+
           <div className="bg-white border border-[#E5DFD3] rounded-2xl overflow-hidden">
             <table className="w-full text-sm">
               <thead>
@@ -81,11 +132,11 @@ export function CustomerPreFacturaModal({
                     <td className="py-3 px-3">
                       <p className="font-bold text-[#0F2A36] leading-snug">{item.name}</p>
                       <p className="text-xs text-[#0F2A36]/60 tabular-nums">
-                        ${item.unitPriceUsd.toFixed(2)} c/u
+                        ${formatAmountVE(item.unitPriceUsd)} c/u
                       </p>
                     </td>
                     <td className="py-3 px-3 text-right font-extrabold text-[#0F2A36] tabular-nums">
-                      ${item.subtotalUsd.toFixed(2)}
+                      ${formatAmountVE(item.subtotalUsd)}
                     </td>
                   </tr>
                 ))}
@@ -99,11 +150,11 @@ export function CustomerPreFacturaModal({
               <span className="font-semibold text-[#0F2A36]/75">Subtotal productos</span>
               <div className="text-right tabular-nums">
                 <span className="font-bold text-[#0F2A36]">
-                  ${(preFactura.subtotalUsd ?? preFactura.totalUsd).toFixed(2)}
+                  ${formatAmountVE(preFactura.subtotalUsd ?? preFactura.totalUsd)}
                 </span>
                 {preFactura.subtotalBs !== undefined && (
                   <span className="ml-2 text-xs font-semibold text-[#0F2A36]/65">
-                    (Bs {preFactura.subtotalBs.toFixed(2)})
+                    (Bs {formatAmountVE(preFactura.subtotalBs)})
                   </span>
                 )}
               </div>
@@ -115,11 +166,11 @@ export function CustomerPreFacturaModal({
               </span>
               <div className="text-right tabular-nums">
                 <span className="font-bold text-[#0F2A36]">
-                  ${(preFactura.ivaUsd ?? 0).toFixed(2)}
+                  ${formatAmountVE(preFactura.ivaUsd ?? 0)}
                 </span>
                 {preFactura.ivaBs !== undefined && (
                   <span className="ml-2 text-xs font-semibold text-[#0F2A36]/65">
-                    (Bs {preFactura.ivaBs.toFixed(2)})
+                    (Bs {formatAmountVE(preFactura.ivaBs)})
                   </span>
                 )}
               </div>
@@ -128,17 +179,17 @@ export function CustomerPreFacturaModal({
             <div className="pt-2.5 border-t border-[#0F2A36]/15 flex items-baseline justify-between gap-2">
               <span className="text-sm font-extrabold text-[#0F2A36]">Total a cobrar (USD)</span>
               <span className="text-3xl font-extrabold text-[#0F2A36] tabular-nums">
-                ${preFactura.totalUsd.toFixed(2)}
+                ${formatAmountVE(preFactura.totalUsd)}
               </span>
             </div>
             <div className="pt-2 border-t border-[#0F2A36]/15 flex items-baseline justify-between gap-2">
               <span className="text-sm font-bold text-[#0F2A36]/80">Total a cobrar (Bs)</span>
               <span className="text-xl font-extrabold text-[#0E7490] tabular-nums">
-                Bs {preFactura.totalBs.toFixed(2)}
+                Bs {formatAmountVE(preFactura.totalBs)}
               </span>
             </div>
             <p className="text-xs font-medium text-[#0F2A36]/65 tabular-nums text-right">
-              Tasa BCV aplicada: {preFactura.exchangeRate.toFixed(2)} Bs/USD
+              Tasa BCV aplicada: {formatAmountVE(preFactura.exchangeRate)} Bs/USD
             </p>
           </div>
 

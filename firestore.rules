@@ -104,6 +104,7 @@ rules_version = '2';
 //   - waiterId: string (optional, 1..128 chars)
 //   - waiterName: string (optional, 1..60 chars)
 //   - shiftId: string | null (optional, 0..128 chars; immutable for mesonero)
+//   - customerFiscal: map | null (optional; keys: name 0..100, docId 0..40, phone 0..40, address 0..200)
 //   - preFactura: map | null (optional; must be null/absent for mesonero create, immutable for mesonero)
 //   - pendingSync: bool (optional)
 //   - openedAt: timestamp | ISO-8601 string (optional, immutable once set)
@@ -183,8 +184,9 @@ rules_version = '2';
 // Document: /settings/public  [Read: all active stations; Write: caja_admin ONLY]
 // Fields (non-sensitive LAN print metadata & public BCV rate for menu Bs conversion):
 //   - restaurantName: string (required, 1..100 chars)
-//   - printer: map (required: ip, port; optional: restaurantName, autoPrintFromKitchen,
-//                   lanFallbackEnabled, paperWidthMm, autoPrintStation, enabled)
+//   - printer: map (required: ip, port; optional: restaurantName, restaurantRif, restaurantAddress,
+//                   restaurantPhone, autoPrintFromKitchen, lanFallbackEnabled, paperWidthMm,
+//                   autoPrintStation, enabled)
 //   - exchangeRate: number (optional, > 0..1000000)
 //   - exchangeRateUpdatedAt: timestamp | ISO-8601 string (optional)
 //   - exchangeRateSource: string (optional, 0..100 chars)
@@ -353,12 +355,16 @@ service cloud.firestore {
     function isValidPrinterConfig(printer) {
       let coreOk = printer is map &&
         printer.keys().hasOnly([
-          'restaurantName', 'ip', 'port',
+          'restaurantName', 'restaurantRif', 'restaurantAddress', 'restaurantPhone',
+          'ip', 'port',
           'autoPrintFromKitchen', 'lanFallbackEnabled',
           'paperWidthMm', 'autoPrintStation', 'enabled'
         ]) &&
         printer.keys().hasAll(['ip', 'port']) &&
         isOptionalString(printer, 'restaurantName', 1, 100) &&
+        isOptionalString(printer, 'restaurantRif', 0, 40) &&
+        isOptionalString(printer, 'restaurantAddress', 0, 200) &&
+        isOptionalString(printer, 'restaurantPhone', 0, 40) &&
         isValidString(printer.ip, 1, 64) &&
         printer.ip.matches("^[a-zA-Z0-9._-]+$") &&
         printer.port is int && printer.port >= 1 && printer.port <= 65535;
@@ -372,10 +378,20 @@ service cloud.firestore {
       return coreOk && optsOk;
     }
 
+    // Bounded optional customer fiscal metadata for orders & preFactura snapshots
+    function isValidCustomerFiscal(cf) {
+      return cf is map &&
+        cf.keys().hasOnly(['name', 'docId', 'phone', 'address']) &&
+        isOptionalString(cf, 'name', 0, 100) &&
+        isOptionalString(cf, 'docId', 0, 40) &&
+        isOptionalString(cf, 'phone', 0, 40) &&
+        isOptionalString(cf, 'address', 0, 200);
+    }
+
     // Minimal, bounded map guard for embedded preFactura snapshot inside /orders
     function isValidPreFactura(pf) {
       return pf is map &&
-        pf.size() <= 20 &&
+        pf.size() <= 25 &&
         (!('id' in pf) || (pf.id is string && pf.id.size() <= 128)) &&
         (!('items' in pf) || (pf.items is list && pf.items.size() <= 200)) &&
         (!('totalUsd' in pf) || (pf.totalUsd is number && pf.totalUsd >= 0 && pf.totalUsd <= 100000)) &&
@@ -489,7 +505,7 @@ service cloud.firestore {
           'items', 'payments',
           'subtotalUsd', 'ivaRate', 'ivaUsd', 'ivaBs',
           'totalUsd', 'totalBs', 'exchangeRate',
-          'voidedCount', 'waiterId', 'waiterName', 'shiftId', 'preFactura',
+          'voidedCount', 'waiterId', 'waiterName', 'shiftId', 'customerFiscal', 'preFactura',
           'pendingSync', 'openedAt', 'createdAt', 'updatedAt', 'closedAt', 'closedBy'
         ]) &&
         hasRequiredFields(data, ['id', 'locationId', 'status', 'items', 'payments', 'totalUsd']) &&
@@ -514,6 +530,7 @@ service cloud.firestore {
         isOptionalString(data, 'waiterId', 1, 128) &&
         isOptionalString(data, 'waiterName', 1, 60) &&
         isNullableString(data, 'shiftId', 0, 128) &&
+        (!('customerFiscal' in data) || data.customerFiscal == null || isValidCustomerFiscal(data.customerFiscal)) &&
         (!('preFactura' in data) || data.preFactura == null || isValidPreFactura(data.preFactura)) &&
         isOptionalBool(data, 'pendingSync') &&
         isOptionalTimestampOrIso(data, 'openedAt') &&
@@ -769,6 +786,7 @@ service cloud.firestore {
         changed.hasOnly([
           'items', 'subtotalUsd', 'ivaRate', 'ivaUsd', 'ivaBs',
           'totalUsd', 'totalBs', 'exchangeRate',
+          'customerFiscal',
           'updatedAt', 'pendingSync', 'waiterId', 'waiterName'
         ]) &&
         // Append-only item protection: cannot shrink item list, drop totalUsd, or overwrite boundary items

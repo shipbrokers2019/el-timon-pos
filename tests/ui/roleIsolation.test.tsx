@@ -93,10 +93,10 @@ describe('Role Isolation & Core Tablet Flows (Mesonero & Cocina)', () => {
     const pescadoBtn = await screen.findByRole('button', { name: /Pescado Frito Completo/i });
     expect(pescadoBtn).toBeDisabled();
     expect(within(pescadoBtn).getByText(/Agotado/i)).toBeInTheDocument();
-    expect(within(pescadoBtn).getByText('$14.00')).toBeInTheDocument();
+    expect(within(pescadoBtn).getByText('$14,00')).toBeInTheDocument();
 
     const hamburguesaBtn = screen.getByRole('button', { name: /Hamburguesa Playera/i });
-    expect(within(hamburguesaBtn).getByText('$8.50')).toBeInTheDocument();
+    expect(within(hamburguesaBtn).getByText('$8,50')).toBeInTheDocument();
     await user.click(hamburguesaBtn);
 
     const noteInput = screen.getByLabelText(/Nota para Hamburguesa Playera/i);
@@ -154,8 +154,7 @@ describe('Role Isolation & Core Tablet Flows (Mesonero & Cocina)', () => {
     expect(document.getElementById('thermal-ticket-print-area')?.textContent).toContain('TOLDO 14');
     await user.click(screen.getByRole('button', { name: 'Cerrar' }));
 
-    await user.click(screen.getByRole('button', { name: /En preparación/i }));
-    await user.click(await screen.findByRole('button', { name: /Marcar Listo/i }));
+    await user.click(await screen.findByRole('button', { name: /Listo para retirar/i }));
 
     await user.click(screen.getByRole('button', { name: /Historial \(30 min\)/i }));
     expect(await screen.findByText(/TOLDO 14/i)).toBeInTheDocument();
@@ -304,12 +303,12 @@ describe('Role Isolation & Core Tablet Flows (Mesonero & Cocina)', () => {
     expect(within(dialog).getByText(/Toldo 14/i)).toBeInTheDocument();
     expect(within(dialog).getByText(/Hamburguesa Playera/i)).toBeInTheDocument();
     expect(within(dialog).getByText(/Cerveza Polar Pilsen/i)).toBeInTheDocument();
-    // 2 * $8.50 + 2 * $2.50 = Subtotal $22.00 + IVA 16% ($3.52) = Total $25.52 / Bs 1339.80
-    expect(within(dialog).getByText('$22.00')).toBeInTheDocument();
+    // 2 * $8.50 + 2 * $2.50 = Subtotal $22,00 + IVA 16% ($3,52) = Total $25,52 / Bs 1.339,80
+    expect(within(dialog).getByText('$22,00')).toBeInTheDocument();
     expect(within(dialog).getByText(/IVA \(16%\)/i)).toBeInTheDocument();
-    expect(within(dialog).getByText('$3.52')).toBeInTheDocument();
-    expect(within(dialog).getByText('$25.52')).toBeInTheDocument();
-    expect(within(dialog).getByText(/Bs\s*1339\.80/i)).toBeInTheDocument();
+    expect(within(dialog).getByText('$3,52')).toBeInTheDocument();
+    expect(within(dialog).getByText('$25,52')).toBeInTheDocument();
+    expect(within(dialog).getByText(/Bs\s*1\.339,80/i)).toBeInTheDocument();
     expect(within(dialog).getByText(/Documento informativo no fiscal/i)).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole('button', { name: 'Cerrar' }));

@@ -11,9 +11,17 @@ import {
   X,
 } from 'lucide-react';
 import { usePos } from '../../store/PosProvider';
-import { usdToBs } from '../../domain/currency';
+import { formatAmountVE, usdToBs } from '../../domain/currency';
+import { CustomerFiscalForm, hasAnyCustomerFiscal } from '../CustomerFiscalForm';
+import { isLocationKitchenReady } from '../timeUtils';
 import { CustomerPreFacturaModal } from './CustomerPreFacturaModal';
-import type { ComandaStatus, Location, MenuCategory, OrderItem } from '../../types/pos';
+import type {
+  ComandaStatus,
+  CustomerFiscalInfo,
+  Location,
+  MenuCategory,
+  OrderItem,
+} from '../../types/pos';
 
 interface OrderComposerProps {
   location: Location;
@@ -54,12 +62,14 @@ export function OrderComposer({ location, onClose }: OrderComposerProps) {
     currentUser,
     isOnline,
     submitComanda,
+    updateOrderCustomerFiscal,
     requestCheck,
     acknowledgeKitchenReady,
   } = usePos();
 
   const [selectedCategory, setSelectedCategory] = useState<'Todos' | MenuCategory>('Todos');
   const [cart, setCart] = useState<CartItemDraft[]>([]);
+  const [draftCustomerFiscal, setDraftCustomerFiscal] = useState<CustomerFiscalInfo>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
@@ -96,11 +106,15 @@ export function OrderComposer({ location, onClose }: OrderComposerProps) {
       return {
         comandaId,
         roundNumber: comanda?.roundNumber ?? idx + 1,
-        status: comanda ? COMANDA_STATUS_LABEL[comanda.status] : 'Barra / Directo',
+        status: comanda
+          ? activeOrder.preFactura || location.status === 'por_cobrar'
+            ? COMANDA_STATUS_LABEL.lista
+            : COMANDA_STATUS_LABEL[comanda.status]
+          : 'Barra / Directo',
         items,
       };
     });
-  }, [activeOrder, state.comandas]);
+  }, [activeOrder, location.status, state.comandas]);
 
   const filteredMenu = useMemo(
     () =>
@@ -160,6 +174,9 @@ export function OrderComposer({ location, onClose }: OrderComposerProps) {
           quantity: entry.quantity,
           notes: entry.notes,
         })),
+        ...(!activeOrder && hasAnyCustomerFiscal(draftCustomerFiscal)
+          ? { customerFiscal: draftCustomerFiscal }
+          : {}),
       });
       setCart([]);
       setFeedbackMessage(
@@ -189,6 +206,7 @@ export function OrderComposer({ location, onClose }: OrderComposerProps) {
   };
 
   const statusBadge = LOCATION_STATUS_BADGE[location.status];
+  const isKitchenReady = isLocationKitchenReady(location, state.comandas);
 
   return (
     <aside
@@ -218,41 +236,44 @@ export function OrderComposer({ location, onClose }: OrderComposerProps) {
         </button>
       </div>
 
+      {/* Pinned action banners (always visible regardless of scroll) */}
+      {(isKitchenReady || activeOrder?.preFactura) && (
+        <div className="px-4 py-2.5 border-b border-[#0F2A36]/15 bg-[#FAF8F4] space-y-2">
+          {isKitchenReady && (
+            <div className="p-3 rounded-xl bg-[#047857] text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <BellRing className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Listo en cocina</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void acknowledgeKitchenReady(location.id)}
+                className="min-h-12 px-3 rounded-lg bg-white text-[#047857] text-xs font-bold cursor-pointer"
+              >
+                Confirmar entrega
+              </button>
+            </div>
+          )}
+
+          {activeOrder?.preFactura && (
+            <div className="p-3 rounded-xl bg-[#0E7490] text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <ReceiptText className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Pre-factura enviada por Caja</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowingPreFactura(true)}
+                className="min-h-12 px-3.5 rounded-lg bg-white text-[#0E7490] text-xs font-extrabold cursor-pointer shrink-0"
+              >
+                Mostrar al cliente
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="p-4 space-y-4 overflow-y-auto max-h-[calc(100vh-11rem)]">
-        {/* Kitchen ready alert acknowledgement */}
-        {location.kitchenReadyAlert && (
-          <div className="p-3 rounded-xl bg-[#047857] text-white flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-sm font-bold">
-              <BellRing className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Listo en cocina</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => void acknowledgeKitchenReady(location.id)}
-              className="min-h-12 px-3 rounded-lg bg-white text-[#047857] text-xs font-bold cursor-pointer"
-            >
-              Confirmar entrega
-            </button>
-          </div>
-        )}
-
-        {/* Pre-factura sent by Caja to show to the customer */}
-        {activeOrder?.preFactura && (
-          <div className="p-3 rounded-xl bg-[#0E7490] text-white flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-sm font-bold">
-              <ReceiptText className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Pre-factura enviada por Caja</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowingPreFactura(true)}
-              className="min-h-12 px-3.5 rounded-lg bg-white text-[#0E7490] text-xs font-extrabold cursor-pointer shrink-0"
-            >
-              Mostrar al cliente
-            </button>
-          </div>
-        )}
-
         {/* Discrete offline banner */}
         {!isOnline && (
           <div
@@ -265,6 +286,21 @@ export function OrderComposer({ location, onClose }: OrderComposerProps) {
             </span>
           </div>
         )}
+
+        {/* Optional customer fiscal info */}
+        <CustomerFiscalForm
+          idPrefix={`mesonero-${location.id}`}
+          compact
+          value={activeOrder ? activeOrder.customerFiscal : draftCustomerFiscal}
+          onChange={activeOrder ? undefined : setDraftCustomerFiscal}
+          onSave={
+            activeOrder
+              ? async (next) => {
+                  await updateOrderCustomerFiscal(activeOrder.id, next);
+                }
+              : undefined
+          }
+        />
 
         {/* Category tabs */}
         <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Categorías del menú">
@@ -311,14 +347,14 @@ export function OrderComposer({ location, onClose }: OrderComposerProps) {
                       item.outOfStock ? 'text-[#0F2A36]/45' : 'text-[#0E7490]'
                     }`}
                   >
-                    ${item.priceUsd.toFixed(2)}
+                    ${formatAmountVE(item.priceUsd)}
                   </span>
                   <span
                     className={`text-[11px] font-semibold tabular-nums ${
                       item.outOfStock ? 'text-[#0F2A36]/40' : 'text-[#0F2A36]/70'
                     }`}
                   >
-                    Bs {usdToBs(item.priceUsd, state.settings.exchangeRate).toFixed(2)}
+                    Bs {formatAmountVE(usdToBs(item.priceUsd, state.settings.exchangeRate))}
                   </span>
                   <span className="text-[11px] font-medium text-[#0F2A36]/55">
                     {item.category}

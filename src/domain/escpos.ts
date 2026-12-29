@@ -1,5 +1,5 @@
 import type { Comanda, Order, OrderItem, PaymentMethod, Shift } from '../types/pos';
-import { calculateOrderBreakdown, roundMoney } from './currency';
+import { calculateOrderBreakdown, formatAmountVE } from './currency';
 
 export type TicketPayload =
   | { type: 'comanda'; restaurantName: string; comanda: Comanda }
@@ -15,6 +15,9 @@ export type TicketPayload =
   | {
       type: 'precuenta';
       restaurantName: string;
+      restaurantRif?: string;
+      restaurantAddress?: string;
+      restaurantPhone?: string;
       order: Order;
       exchangeRate: number;
       timestampIso: string;
@@ -214,7 +217,15 @@ function buildTicketSections(payload: TicketPayload): TicketSections {
     }
 
     case 'precuenta': {
-      const { order, exchangeRate, restaurantName, timestampIso } = payload;
+      const {
+        order,
+        exchangeRate,
+        restaurantName,
+        restaurantRif,
+        restaurantAddress,
+        restaurantPhone,
+        timestampIso,
+      } = payload;
       const activeItems = order.items.filter((item) => item.voided !== true);
       const breakdown = calculateOrderBreakdown(activeItems, exchangeRate);
       const ivaPct = Math.round(breakdown.ivaRate * 100);
@@ -224,26 +235,55 @@ function buildTicketSections(payload: TicketPayload): TicketSections {
         ...centerText('PRECUENTA'),
       ];
 
-      const bodyLines: string[] = [
+      const bodyLines: string[] = [];
+      if (restaurantRif?.trim()) {
+        bodyLines.push(...centerText(`RIF: ${restaurantRif.trim()}`));
+      }
+      if (restaurantPhone?.trim()) {
+        bodyLines.push(...centerText(`Tel: ${restaurantPhone.trim()}`));
+      }
+      if (restaurantAddress?.trim()) {
+        bodyLines.push(...centerText(restaurantAddress.trim()));
+      }
+
+      bodyLines.push(
         DOUBLE_DIVIDER_LINE,
         formatColumns(order.locationLabel.toUpperCase(), formatTimestamp(timestampIso)),
         ...wrapLine(`Mesonero: ${order.waiterName}`),
-        DIVIDER_LINE,
-      ];
+      );
+
+      const cf = order.customerFiscal;
+      if (cf && (cf.name?.trim() || cf.docId?.trim() || cf.phone?.trim() || cf.address?.trim())) {
+        bodyLines.push(DIVIDER_LINE);
+        if (cf.name?.trim()) {
+          bodyLines.push(...wrapLine(`Cliente: ${cf.name.trim()}`));
+        }
+        if (cf.docId?.trim()) {
+          bodyLines.push(...wrapLine(`CI/RIF: ${cf.docId.trim()}`));
+        }
+        if (cf.phone?.trim()) {
+          bodyLines.push(...wrapLine(`Tel: ${cf.phone.trim()}`));
+        }
+        if (cf.address?.trim()) {
+          bodyLines.push(...wrapLine(`Dir: ${cf.address.trim()}`));
+        }
+      }
+
+      bodyLines.push(DIVIDER_LINE);
 
       for (const item of activeItems) {
-        const lineTotalUsd = roundMoney(item.quantity * item.unitPriceUsd).toFixed(2);
+        const lineTotalUsd = formatAmountVE(item.quantity * item.unitPriceUsd);
         bodyLines.push(formatColumns(`${item.quantity}x ${item.name}`, `$${lineTotalUsd}`));
       }
 
       bodyLines.push(
         DIVIDER_LINE,
-        formatColumns('Subtotal Productos:', `$${breakdown.subtotalUsd.toFixed(2)}`),
-        formatColumns(`IVA (${ivaPct}%):`, `$${breakdown.ivaUsd.toFixed(2)}`),
+        formatColumns('Subtotal Productos:', `$${formatAmountVE(breakdown.subtotalUsd)}`),
+        formatColumns(`IVA (${ivaPct}%):`, `$${formatAmountVE(breakdown.ivaUsd)}`),
         DIVIDER_LINE,
-        formatColumns('TOTAL A COBRAR USD:', `$${breakdown.totalUsd.toFixed(2)}`),
-        formatColumns('TOTAL A COBRAR Bs:', `Bs ${breakdown.totalBs.toFixed(2)}`),
-        formatColumns('Tasa BCV:', `${exchangeRate.toFixed(2)} Bs/$`),
+        formatColumns('TOTAL A COBRAR USD:', `$${formatAmountVE(breakdown.totalUsd)}`),
+        formatColumns('TOTAL A COBRAR Bs:', `Bs ${formatAmountVE(breakdown.totalBs)}`),
+        formatColumns('Tasa BCV:', `${formatAmountVE(exchangeRate)} Bs/$`),
         DOUBLE_DIVIDER_LINE,
         ...centerText('DOCUMENTO NO FISCAL'),
       );
@@ -265,8 +305,8 @@ function buildTicketSections(payload: TicketPayload): TicketSections {
         ...wrapLine(`Fecha: ${formatTimestamp(timestampIso)}`),
         DIVIDER_LINE,
         formatColumns('Ordenes cerradas:', String(shift.ordersCount)),
-        formatColumns('Total USD:', `$${roundMoney(shift.totalSalesUsd).toFixed(2)}`),
-        formatColumns('Total Bs:', `Bs ${roundMoney(shift.totalSalesBs).toFixed(2)}`),
+        formatColumns('Total USD:', `$${formatAmountVE(shift.totalSalesUsd)}`),
+        formatColumns('Total Bs:', `Bs ${formatAmountVE(shift.totalSalesBs)}`),
         DIVIDER_LINE,
         ...wrapLine('DESGLOSE POR METODO DE PAGO:'),
       ];
@@ -281,7 +321,7 @@ function buildTicketSections(payload: TicketPayload): TicketSections {
       for (const method of methods) {
         const bucket = shift.totalsByMethod[method] ?? { count: 0, totalUsd: 0, totalBs: 0 };
         const label = `${PAYMENT_METHOD_LABELS[method]} (${bucket.count})`;
-        const amounts = `$${roundMoney(bucket.totalUsd).toFixed(2)} / Bs ${roundMoney(bucket.totalBs).toFixed(2)}`;
+        const amounts = `$${formatAmountVE(bucket.totalUsd)} / Bs ${formatAmountVE(bucket.totalBs)}`;
         bodyLines.push(formatColumns(label, amounts));
       }
 

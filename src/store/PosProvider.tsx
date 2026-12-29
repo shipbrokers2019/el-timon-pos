@@ -20,6 +20,7 @@ import type {
 import { PrintCoordinator } from '../services/printerService';
 import type {
   ComandaStatus,
+  CustomerFiscalInfo,
   Ingredient,
   MenuItem,
   Order,
@@ -66,6 +67,10 @@ export interface PosContextValue {
     disposition: VoidDisposition,
     reason: string,
   ) => Promise<void>;
+  updateOrderCustomerFiscal: (
+    orderId: string,
+    customerFiscal: CustomerFiscalInfo | null,
+  ) => Promise<Order>;
   settleOrder: (orderId: string, payments: PaymentEntry[]) => Promise<Order>;
   openShift: () => Promise<Shift>;
   closeShift: (notes?: string) => Promise<CloseShiftResult>;
@@ -82,6 +87,7 @@ export interface PosContextValue {
   toggleMenuOutOfStock: (menuItemId: string, outOfStock?: boolean) => Promise<MenuItem>;
   updateExchangeRate: (rate: number, source?: string) => Promise<void>;
   saveUser: (user: Omit<UserProfile, 'id'> & { id?: string }) => Promise<UserProfile>;
+  deleteUser: (userId: string) => Promise<void>;
   savePrinterConfig: (printer: PrinterConfig) => Promise<void>;
   createPreCuentaPrintJob: (orderId: string) => Promise<PrintJob>;
   createTestPrintJob: () => Promise<PrintJob>;
@@ -155,6 +161,9 @@ function resolveTicketPayload(
       return {
         type: 'precuenta',
         restaurantName,
+        restaurantRif: printer.restaurantRif,
+        restaurantAddress: printer.restaurantAddress,
+        restaurantPhone: printer.restaurantPhone,
         order,
         exchangeRate: order.status === 'cerrada' ? order.exchangeRate : exchangeRate,
         timestampIso: job.createdAt,
@@ -559,6 +568,9 @@ export function PosProvider({
           ? {
               type: 'precuenta',
               restaurantName: latest.settings.printer.restaurantName,
+              restaurantRif: latest.settings.printer.restaurantRif,
+              restaurantAddress: latest.settings.printer.restaurantAddress,
+              restaurantPhone: latest.settings.printer.restaurantPhone,
               order,
               exchangeRate:
                 order.status === 'cerrada'
@@ -633,6 +645,8 @@ export function PosProvider({
     requestCheck: (locationId) => repo.requestCheck(locationId),
     releaseLocation: (locationId) => repo.releaseLocation(locationId),
     voidOrderItem,
+    updateOrderCustomerFiscal: (orderId, customerFiscal) =>
+      repo.updateOrderCustomerFiscal(orderId, customerFiscal),
     settleOrder: (orderId, payments) => repo.settleOrder(orderId, payments),
     openShift: () => repo.openShift(requireUser().id),
     closeShift,
@@ -650,6 +664,12 @@ export function PosProvider({
       repo.toggleMenuOutOfStock(menuItemId, outOfStock),
     updateExchangeRate: (rate, source) => repo.updateExchangeRate(rate, source),
     saveUser: (user) => repo.saveUser(user),
+    deleteUser: async (userId) => {
+      if (currentUser?.id === userId) {
+        throw new Error('No puedes eliminar el usuario con el que tienes la sesión abierta.');
+      }
+      await repo.deleteUser(userId);
+    },
     savePrinterConfig: (printer) => repo.savePrinterConfig(printer),
     createPreCuentaPrintJob,
     createTestPrintJob,

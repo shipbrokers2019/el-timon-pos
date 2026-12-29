@@ -359,4 +359,93 @@ describe('seedData & LocalPosRepository', () => {
       globalThis.BroadcastChannel = OriginalBroadcastChannel;
     }
   });
+
+  it('deletes a non-admin user and blocks deleting the last active caja_admin', async () => {
+    const repo = new LocalPosRepository();
+    const pedro = await repo.saveUser({
+      name: 'Pedro',
+      role: 'mesonero',
+      pin: '9999',
+      active: true,
+    });
+    expect(repo.getState().users.some((u) => u.id === pedro.id)).toBe(true);
+
+    await repo.deleteUser(pedro.id);
+    expect(repo.getState().users.some((u) => u.id === pedro.id)).toBe(false);
+
+    const lastAdmin = repo.getState().users.find((u) => u.role === 'caja_admin' && u.active)!;
+    await expect(repo.deleteUser(lastAdmin.id)).rejects.toThrow(
+      /último administrador activo/i,
+    );
+  });
+
+  it('assigns settled orders to the current active shift even if opened with a stale closed shiftId (e.g. from Mesonero)', async () => {
+    const repo = new LocalPosRepository();
+    const initialShiftId = repo.getState().shifts[0].id;
+
+    // Close the initial shift and open a new active shift
+    await repo.closeShift('user-admin');
+    const newShift = await repo.openShift('user-admin');
+    expect(newShift.id).not.toBe(initialShiftId);
+
+    // Simulate an order opened on a Mesonero tablet carrying the stale initialShiftId
+    const { order } = await repo.submitComanda({
+      locationId: 'mesa-5',
+      waiterId: 'user-carlos',
+      waiterName: 'Carlos (Mesonero)',
+      items: [{ menuItemId: 'menu-hamburguesa-playera', quantity: 1, notes: '' }],
+    });
+    const staleState = repo.getState();
+    repo.replaceState({
+      ...staleState,
+      orders: staleState.orders.map((o) =>
+        o.id === order.id ? { ...o, shiftId: initialShiftId } : o,
+      ),
+    });
+
+    // Settle with mixed Zelle + Punto de venta
+    const settled = await repo.settleOrder(order.id, [
+      createPaymentEntry({
+        id: 'pay-zelle-1',
+        method: 'zelle',
+        amountNative: 5,
+        exchangeRate: 52.5,
+        paidAt: new Date().toISOString(),
+      }),
+      createPaymentEntry({
+        id: 'pay-punto-1',
+        method: 'debito_punto',
+        amountNative: 255.15, // $4.86 * 52.5 = 255.15 Bs (total $9.86)
+        exchangeRate: 52.5,
+        paidAt: new Date().toISOString(),
+      }),
+    ]);
+
+    expect(settled.shiftId).toBe(newShift.id);
+    const updatedShift = repo.getState().shifts.find((s) => s.id === newShift.id)!;
+    expect(updatedShift.ordersCount).toBe(1);
+    expect(updatedShift.totalsByMethod.zelle.totalUsd).toBe(5);
+    expect(updatedShift.totalsByMethod.debito_punto.totalUsd).toBe(4.86);
+  });
+
+  it('auto-completes pending or in-progress kitchen comandas when generating a Pre-factura', async () => {
+    const repo = new LocalPosRepository();
+    const { order, comanda } = await repo.submitComanda({
+      locationId: 'mesa-2',
+      waiterId: 'user-carlos',
+      waiterName: 'Carlos (Mesonero)',
+      items: [{ menuItemId: 'menu-pescado-frito', quantity: 2, notes: '' }],
+    });
+    expect(comanda).not.toBeNull();
+    await repo.updateComandaStatus(comanda!.id, 'en_preparacion');
+
+    await repo.createPreCuentaPrintJob(order.id);
+
+    const updatedComanda = repo.getState().comandas.find((c) => c.id === comanda!.id);
+    expect(updatedComanda?.status).toBe('lista');
+    expect(updatedComanda?.completedAt).toBeDefined();
+    const updatedLocation = repo.getState().locations.find((l) => l.id === 'mesa-2');
+    expect(updatedLocation?.preFacturaReady).toBe(true);
+    expect(updatedLocation?.kitchenReadyAlert).toBe(false);
+  });
 });

@@ -14,11 +14,18 @@ import {
   calculateOrderBreakdown,
   calculatePaymentSummary,
   createPaymentEntry,
+  formatAmountVE,
   getMethodCurrency,
   usdToBs,
 } from '../../domain/currency';
 import { usePos } from '../../store/PosProvider';
-import type { Order, PaymentEntry, PaymentMethod } from '../../types/pos';
+import type {
+  CustomerFiscalInfo,
+  Order,
+  PaymentEntry,
+  PaymentMethod,
+} from '../../types/pos';
+import { CustomerFiscalForm } from '../CustomerFiscalForm';
 
 interface CheckoutModalProps {
   order: Order;
@@ -81,7 +88,7 @@ function renderMethodIcon(method: PaymentMethod) {
 }
 
 export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps) {
-  const { state, settleOrder } = usePos();
+  const { state, settleOrder, updateOrderCustomerFiscal } = usePos();
   const rate = state.settings.exchangeRate;
   const breakdown = useMemo(
     () => calculateOrderBreakdown(order.items, rate),
@@ -93,6 +100,9 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
   const [amountInput, setAmountInput] = useState<string>('');
   const [referenceInput, setReferenceInput] = useState<string>('');
   const [payments, setPayments] = useState<PaymentEntry[]>([]);
+  const [customerFiscalDraft, setCustomerFiscalDraft] = useState<CustomerFiscalInfo | null>(
+    null,
+  );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
@@ -119,9 +129,9 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
       return null;
     }
     if (selectedCurrency === 'VES') {
-      return `Equivalente: $${bsToUsd(parsedAmount, rate).toFixed(2)} USD`;
+      return `Equivalente: $${formatAmountVE(bsToUsd(parsedAmount, rate))} USD`;
     }
-    return `Equivalente: Bs ${usdToBs(parsedAmount, rate).toFixed(2)}`;
+    return `Equivalente: Bs ${formatAmountVE(usdToBs(parsedAmount, rate))}`;
   }, [parsedAmount, rate, selectedCurrency]);
 
   const handleSelectMethod = (method: PaymentMethod) => {
@@ -176,6 +186,9 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
     setIsSubmitting(true);
     setErrorMessage(null);
     try {
+      if (customerFiscalDraft !== null) {
+        await updateOrderCustomerFiscal(order.id, customerFiscalDraft);
+      }
       const closedOrder = await settleOrder(order.id, payments);
       onSettled?.(closedOrder);
       onClose();
@@ -205,7 +218,7 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
               Cobrar y cerrar · {order.locationLabel}
             </h2>
             <p className="text-xs font-medium text-[#0F2A36]/70 tabular-nums">
-              Tasa BCV: 1 USD = {rate.toFixed(2)} Bs · Incluye IVA (16%)
+              Tasa BCV: 1 USD = {formatAmountVE(rate)} Bs · Incluye IVA (16%)
             </p>
           </div>
           <button
@@ -226,28 +239,36 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
             <div className="grid grid-cols-2 gap-2 text-xs font-semibold text-[#0F2A36]/75 tabular-nums pb-2.5 border-b border-[#E5DFD3]">
               <div>
                 <span>Subtotal productos: </span>
-                <strong className="text-[#0F2A36]">${breakdown.subtotalUsd.toFixed(2)}</strong>
+                <strong className="text-[#0F2A36]">${formatAmountVE(breakdown.subtotalUsd)}</strong>
               </div>
               <div className="text-right">
                 <span>IVA ({Math.round(breakdown.ivaRate * 100)}%): </span>
-                <strong className="text-[#0F2A36]">${breakdown.ivaUsd.toFixed(2)}</strong>
+                <strong className="text-[#0F2A36]">${formatAmountVE(breakdown.ivaUsd)}</strong>
               </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <p className="text-xs font-semibold text-[#0F2A36]/70">Total a cobrar USD</p>
                 <p className="text-3xl font-extrabold text-[#0F2A36] tabular-nums">
-                  ${summary.totalUsd.toFixed(2)}
+                  ${formatAmountVE(summary.totalUsd)}
                 </p>
               </div>
               <div className="sm:text-right">
                 <p className="text-xs font-semibold text-[#0F2A36]/70">Total a cobrar en Bolívares</p>
                 <p className="text-2xl font-extrabold text-[#0E7490] tabular-nums">
-                  Bs {summary.totalBs.toFixed(2)}
+                  Bs {formatAmountVE(summary.totalBs)}
                 </p>
               </div>
             </div>
           </div>
+
+          {/* Optional Customer Fiscal Data */}
+          <CustomerFiscalForm
+            idPrefix={`checkout-${order.id}`}
+            compact
+            value={customerFiscalDraft ?? order.customerFiscal}
+            onChange={setCustomerFiscalDraft}
+          />
 
           {/* Method Picker */}
           <section className="space-y-2.5">
@@ -343,8 +364,8 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
               >
                 Pagar restante (
                 {selectedCurrency === 'USD'
-                  ? `$${summary.remainingUsd.toFixed(2)}`
-                  : `Bs ${summary.remainingBs.toFixed(2)}`}
+                  ? `$${formatAmountVE(summary.remainingUsd)}`
+                  : `Bs ${formatAmountVE(summary.remainingBs)}`}
                 )
               </button>
 
@@ -367,7 +388,7 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
                   Pagos registrados ({payments.length})
                 </h3>
                 <span className="text-xs font-bold text-[#0F2A36] tabular-nums">
-                  Pagado: ${summary.paidUsd.toFixed(2)} · Bs {summary.paidBs.toFixed(2)}
+                  Pagado: ${formatAmountVE(summary.paidUsd)} · Bs {formatAmountVE(summary.paidBs)}
                 </span>
               </div>
               <ul className="divide-y divide-[#E5DFD3]">
@@ -382,8 +403,8 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
                       </p>
                       <p className="text-xs font-medium text-[#0F2A36]/75 tabular-nums">
                         {entry.currency === 'USD'
-                          ? `$${entry.amountNative.toFixed(2)} USD (Bs ${entry.amountBs.toFixed(2)})`
-                          : `Bs ${entry.amountNative.toFixed(2)} ($${entry.amountUsd.toFixed(2)} USD)`}
+                          ? `$${formatAmountVE(entry.amountNative)} USD (Bs ${formatAmountVE(entry.amountBs)})`
+                          : `Bs ${formatAmountVE(entry.amountNative)} ($${formatAmountVE(entry.amountUsd)} USD)`}
                         {entry.reference ? ` · Ref: ${entry.reference}` : ''}
                       </p>
                     </div>
@@ -406,7 +427,7 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
             <div className="rounded-2xl border border-[#B45309]/35 bg-[#B45309]/10 p-4 flex flex-wrap items-center justify-between gap-2">
               <span className="text-sm font-bold text-[#92400E]">Restante por cubrir</span>
               <span className="text-lg font-extrabold text-[#92400E] tabular-nums">
-                ${summary.remainingUsd.toFixed(2)} · Bs {summary.remainingBs.toFixed(2)}
+                ${formatAmountVE(summary.remainingUsd)} · Bs {formatAmountVE(summary.remainingBs)}
               </span>
             </div>
           ) : (
@@ -417,7 +438,7 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
                   <span>Cuenta cubierta</span>
                 </span>
                 <span className="text-sm font-extrabold text-[#047857] tabular-nums">
-                  Pagado: ${summary.paidUsd.toFixed(2)}
+                  Pagado: ${formatAmountVE(summary.paidUsd)}
                 </span>
               </div>
               {summary.changeUsd > 0 && (
@@ -426,7 +447,7 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
                     Vuelto estimado (referencia visual)
                   </span>
                   <span className="font-extrabold text-[#0F2A36] tabular-nums">
-                    ${summary.changeUsd.toFixed(2)} · Bs {summary.changeBs.toFixed(2)}
+                    ${formatAmountVE(summary.changeUsd)} · Bs {formatAmountVE(summary.changeBs)}
                   </span>
                 </div>
               )}

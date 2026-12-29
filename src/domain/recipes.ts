@@ -97,22 +97,44 @@ export function applyComandaRecipeDeductions(
         return;
       }
 
-      const convertedQty = roundQuantity(
-        convertUnitQuantity(line.quantity * item.quantity, line.unit, ingredient.unit),
-      );
+      let convertedQty: number;
+      try {
+        convertedQty = roundQuantity(
+          convertUnitQuantity(line.quantity * item.quantity, line.unit, ingredient.unit),
+        );
+      } catch {
+        // Never abort the entire deduction batch if one recipe line has an incompatible unit
+        return;
+      }
+
+      if (convertedQty <= 0) {
+        return;
+      }
+
       ingredient.stock = roundQuantity(ingredient.stock - convertedQty);
 
+      const safeId = `mov-v-${item.id}-${line.ingredientId}-${lineIndex}`.slice(0, 120);
+      const safeReason = `Venta ${comanda.locationLabel} (${item.quantity}x ${item.name})`.slice(
+        0,
+        290,
+      );
+      const safeUserId = comanda.waiterId?.trim() || 'sistema';
+      const safeCreatedAt =
+        createdAt && createdAt.length >= 19 && createdAt.length <= 40
+          ? createdAt
+          : new Date().toISOString();
+
       newMovements.push({
-        id: `mov-venta-${comanda.id}-${item.id}-${line.ingredientId}-${lineIndex}`,
+        id: safeId,
         ingredientId: ingredient.id,
-        ingredientName: ingredient.name,
+        ingredientName: ingredient.name.slice(0, 100),
         type: 'venta',
-        delta: convertedQty === 0 ? 0 : -convertedQty,
+        delta: -convertedQty,
         unit: ingredient.unit,
-        reason: `Venta ${comanda.locationLabel} (${item.quantity}x ${item.name})`,
-        referenceId: comanda.id,
-        userId: comanda.waiterId,
-        createdAt,
+        reason: safeReason,
+        referenceId: comanda.id.slice(0, 128),
+        userId: safeUserId.slice(0, 128),
+        createdAt: safeCreatedAt,
       });
     });
   }
