@@ -724,6 +724,26 @@ export class FirebasePosRepository implements PosRepository {
       ),
     );
 
+    const usersQuery =
+      this.stationRole === 'caja_admin'
+        ? collection(this.db, 'users')
+        : query(collection(this.db, 'users'), where('role', '==', this.stationRole));
+
+    this.unsubscribes.push(
+      onSnapshot(
+        usersQuery,
+        (snap) => {
+          if (snap.empty) return;
+          const current = this.local.getState();
+          this.local.replaceState({
+            ...current,
+            users: snap.docs.map((d) => d.data() as UserProfile),
+          });
+        },
+        (err) => this.handleSnapshotError('users', err),
+      ),
+    );
+
     this.unsubscribes.push(
       onSnapshot(
         doc(this.db, 'settings', 'public'),
@@ -818,21 +838,6 @@ export class FirebasePosRepository implements PosRepository {
 
       this.unsubscribes.push(
         onSnapshot(
-          collection(this.db, 'users'),
-          (snap) => {
-            if (snap.empty) return;
-            const current = this.local.getState();
-            this.local.replaceState({
-              ...current,
-              users: snap.docs.map((d) => d.data() as UserProfile),
-            });
-          },
-          (err) => this.handleSnapshotError('users', err),
-        ),
-      );
-
-      this.unsubscribes.push(
-        onSnapshot(
           doc(this.db, 'settings', 'app'),
           (snap) => {
             if (!snap.exists()) return;
@@ -861,9 +866,14 @@ export class FirebasePosRepository implements PosRepository {
               collection(this.db, 'printJobs'),
               where('type', 'in', ['comanda', 'anulacion', 'prueba', 'test']),
             );
-      const [comandasSnap, printJobsSnap] = await Promise.all([
+      const usersQuery =
+        this.stationRole === 'caja_admin'
+          ? collection(this.db, 'users')
+          : query(collection(this.db, 'users'), where('role', '==', this.stationRole));
+      const [comandasSnap, printJobsSnap, usersSnap] = await Promise.all([
         getDocs(collection(this.db, 'comandas')),
         getDocs(printJobsQuery),
+        getDocs(usersQuery),
       ]);
       this.applyRemoteComandas(
         comandasSnap.docs.map((d) => d.data() as PosState['comandas'][number]),
@@ -873,6 +883,13 @@ export class FirebasePosRepository implements PosRepository {
         printJobsSnap.docs.map((d) => d.data() as PrintJob),
         printJobsSnap.metadata.fromCache,
       );
+      if (!usersSnap.empty) {
+        const current = this.local.getState();
+        this.local.replaceState({
+          ...current,
+          users: usersSnap.docs.map((d) => d.data() as UserProfile),
+        });
+      }
 
       if (this.stationRole !== 'cocina') {
         const ordersQuery =

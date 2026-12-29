@@ -167,7 +167,9 @@ rules_version = '2';
 //   - notes: string | null (optional, 0..500 chars)
 //   - updatedAt: timestamp | ISO-8601 string (optional)
 //
-// Collection: /users/{userId}  [STRICTLY caja_admin ONLY — contains staff PINs]
+// Collection: /users/{userId}  [Write: caja_admin ONLY; Read: caja_admin (all) or mesonero/cocina (own role ONLY)]
+// NOTE: Mesonero/Cocina read queries MUST filter `where('role', '==', role)` so
+//       caja_admin PINs and cross-role staff PINs are never exposed.
 // Document ID: userId
 // Fields:
 //   - id: string (required, == {userId}, 1..128 chars, immutable)
@@ -893,6 +895,12 @@ service cloud.firestore {
         );
     }
 
+    function canReadUserProfile() {
+      let role = currentStationRole();
+      return role == 'caja_admin' ||
+        (role in ['mesonero', 'cocina'] && (resource == null || resource.data.role == role));
+    }
+
     function canReadPrintJob() {
       let role = currentStationRole();
       return role == 'caja_admin' ||
@@ -1021,9 +1029,10 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // 6d. /users/{userId} — STRICTLY caja_admin ONLY (staff profiles & 4-digit PINs)
+    // 6d. /users/{userId} — caja_admin has full CRUD; mesonero/cocina may read ONLY users
+    //     matching their own role (requires `where('role', '==', role)` in client queries).
     match /users/{userId} {
-      allow read: if isAdmin();
+      allow read: if canReadUserProfile();
       allow create: if isAdmin() && isValidUserProfile(request.resource.data, userId);
       allow update: if isAdmin() &&
         isValidUserProfile(request.resource.data, userId) &&
