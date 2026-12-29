@@ -1300,15 +1300,29 @@ export class FirebasePosRepository implements PosRepository {
     customerFiscal: CustomerFiscalInfo | null,
   ): Promise<Order> {
     const updated = await this.local.updateOrderCustomerFiscal(orderId, customerFiscal);
-    const patch: Record<string, unknown> = {
-      customerFiscal: updated.customerFiscal ?? null,
-    };
-    if (this.isAdminWriter() && updated.preFactura) {
-      patch.preFactura = stripUndefined(updated.preFactura);
+    const fiscalPayload = updated.customerFiscal
+      ? stripUndefined(updated.customerFiscal)
+      : null;
+    try {
+      await withTimeout(
+        updateDoc(doc(this.db, 'orders', updated.id), {
+          customerFiscal: fiscalPayload,
+        }),
+        4000,
+        'customerFiscal',
+      );
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (typeof console !== 'undefined') {
+        console.warn('[FirebasePosRepository] customerFiscal sync failed:', err);
+      }
+      if (code === 'permission-denied') {
+        throw new Error('Sin permiso en Firestore para guardar los datos fiscales del cliente.');
+      }
     }
-    this.commitNonBlocking(
-      setDoc(doc(this.db, 'orders', updated.id), patch, { merge: true }),
-    );
     return updated;
   }
 
@@ -1324,30 +1338,62 @@ export class FirebasePosRepository implements PosRepository {
     const loc = state.locations.find((l) => l.id === settled.locationId);
     const shift = state.shifts.find((s) => s.id === settled.shiftId);
 
-    const batch = writeBatch(this.db);
-    batch.set(doc(this.db, 'orders', settled.id), stripUndefined(settled), {
+    // 1. Critical settlement batch: close the order and release the table/toldo together,
+    //    isolated from shift/comanda writes so a secondary write can never leave the table stuck.
+    const settleBatch = writeBatch(this.db);
+    settleBatch.set(doc(this.db, 'orders', settled.id), stripUndefined(settled), {
       merge: true,
     });
     if (loc) {
-      batch.set(doc(this.db, 'locations', loc.id), stripUndefined(loc), { merge: true });
+      settleBatch.set(
+        doc(this.db, 'locations', loc.id),
+        {
+          status: 'libre',
+          activeOrderId: null,
+          kitchenReadyAlert: false,
+          pendingSync: false,
+          preFacturaReady: false,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true },
+      );
     }
-    if (shift) {
-      batch.set(doc(this.db, 'shifts', shift.id), stripUndefined(shift), { merge: true });
-    }
-    for (const comanda of state.comandas) {
-      if (prevPendingComandaIds.has(comanda.id)) {
-        batch.set(
-          doc(this.db, 'comandas', comanda.id),
-          {
-            status: comanda.status,
-            updatedAt: comanda.updatedAt,
-            ...(comanda.completedAt ? { completedAt: comanda.completedAt } : {}),
-          },
-          { merge: true },
+    try {
+      await withTimeout(settleBatch.commit(), 4000, 'settleOrder');
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (typeof console !== 'undefined') {
+        console.warn('[FirebasePosRepository] settleOrder sync failed:', err);
+      }
+      if (code === 'permission-denied') {
+        throw new Error(
+          'Sin permiso en Firestore para cerrar la cuenta y liberar la mesa.',
         );
       }
     }
-    this.commitNonBlocking(batch.commit());
+
+    // 2. Update active shift totals independently
+    if (shift) {
+      this.commitNonBlocking(
+        setDoc(doc(this.db, 'shifts', shift.id), stripUndefined(shift), { merge: true }),
+      );
+    }
+
+    // 3. Auto-complete any remaining comandas independently via updateDoc (never creates partial docs)
+    for (const comanda of state.comandas) {
+      if (prevPendingComandaIds.has(comanda.id)) {
+        this.commitNonBlocking(
+          updateDoc(doc(this.db, 'comandas', comanda.id), {
+            status: comanda.status,
+            updatedAt: comanda.updatedAt,
+            ...(comanda.completedAt ? { completedAt: comanda.completedAt } : {}),
+          }),
+        );
+      }
+    }
     return settled;
   }
 
@@ -1546,30 +1592,61 @@ export class FirebasePosRepository implements PosRepository {
       this.pendingReadyAlertIds.delete(location.id);
     }
 
-    const batch = writeBatch(this.db);
-    batch.set(doc(this.db, 'printJobs', job.id), stripUndefined(job), { merge: true });
-    if (order) {
-      batch.set(doc(this.db, 'orders', order.id), stripUndefined(order), { merge: true });
+    // 1. Critical sync: deliver preFactura + preFacturaReady to Mesonero in its own isolated batch
+    //    so a comanda or printJob write issue can never roll back the waiter notification.
+    const preFacturaBatch = writeBatch(this.db);
+    let hasPreFacturaWrites = false;
+    if (order?.preFactura) {
+      const orderPatch: Record<string, unknown> = {
+        preFactura: stripUndefined(order.preFactura),
+      };
+      if (order.customerFiscal !== undefined) {
+        orderPatch.customerFiscal = order.customerFiscal
+          ? stripUndefined(order.customerFiscal)
+          : null;
+      }
+      preFacturaBatch.set(doc(this.db, 'orders', order.id), orderPatch, { merge: true });
+      hasPreFacturaWrites = true;
     }
-    if (location) {
-      batch.set(doc(this.db, 'locations', location.id), stripUndefined(location), {
-        merge: true,
-      });
+    if (location && order?.status === 'abierta') {
+      preFacturaBatch.set(
+        doc(this.db, 'locations', location.id),
+        {
+          preFacturaReady: true,
+          kitchenReadyAlert: false,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true },
+      );
+      hasPreFacturaWrites = true;
     }
+    if (hasPreFacturaWrites) {
+      try {
+        await withTimeout(preFacturaBatch.commit(), 3000, 'preFactura');
+      } catch (err) {
+        if (typeof console !== 'undefined') {
+          console.warn('[FirebasePosRepository] preFactura sync deferred/failed:', err);
+        }
+      }
+    }
+
+    // 2. Persist 80mm print job independently
+    this.commitNonBlocking(
+      setDoc(doc(this.db, 'printJobs', job.id), stripUndefined(job), { merge: true }),
+    );
+
+    // 3. Auto-complete pending comandas independently with updateDoc (never creates partial docs)
     for (const comanda of state.comandas) {
       if (prevPendingComandaIds.has(comanda.id)) {
-        batch.set(
-          doc(this.db, 'comandas', comanda.id),
-          {
+        this.commitNonBlocking(
+          updateDoc(doc(this.db, 'comandas', comanda.id), {
             status: comanda.status,
             updatedAt: comanda.updatedAt,
             ...(comanda.completedAt ? { completedAt: comanda.completedAt } : {}),
-          },
-          { merge: true },
+          }),
         );
       }
     }
-    this.commitNonBlocking(batch.commit());
     return job;
   }
 
@@ -1644,10 +1721,20 @@ export class FirebasePosRepository implements PosRepository {
       });
     }
 
-    // 2. Reset local state, keeping the real printer + exchange rate settings
+    // 2. Reset local state, keeping the real printer + exchange rate settings,
+    //    and assign a fresh unique shift ID so Firestore always executes `create`
+    //    (never colliding with an existing/cached `shift-1` whose `openedAt` is immutable).
     await this.local.resetDemoData();
     const fresh = this.local.getState();
-    this.local.replaceState({ ...fresh, settings: preservedSettings });
+    const freshShiftId = `shift-${Date.now()}`;
+    const freshShifts = fresh.shifts.map((s, idx) =>
+      idx === 0 ? { ...s, id: freshShiftId } : s,
+    );
+    this.local.replaceState({
+      ...fresh,
+      shifts: freshShifts,
+      settings: preservedSettings,
+    });
     const state = this.local.getState();
 
     // 3. Re-seed catalogs and a fresh open shift in independent batches

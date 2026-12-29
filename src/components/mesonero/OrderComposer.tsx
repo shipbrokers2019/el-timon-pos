@@ -69,7 +69,7 @@ export function OrderComposer({ location, onClose }: OrderComposerProps) {
 
   const [selectedCategory, setSelectedCategory] = useState<'Todos' | MenuCategory>('Todos');
   const [cart, setCart] = useState<CartItemDraft[]>([]);
-  const [draftCustomerFiscal, setDraftCustomerFiscal] = useState<CustomerFiscalInfo>({});
+  const [draftCustomerFiscal, setDraftCustomerFiscal] = useState<CustomerFiscalInfo | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
@@ -174,11 +174,12 @@ export function OrderComposer({ location, onClose }: OrderComposerProps) {
           quantity: entry.quantity,
           notes: entry.notes,
         })),
-        ...(!activeOrder && hasAnyCustomerFiscal(draftCustomerFiscal)
+        ...(draftCustomerFiscal !== null && hasAnyCustomerFiscal(draftCustomerFiscal)
           ? { customerFiscal: draftCustomerFiscal }
           : {}),
       });
       setCart([]);
+      setDraftCustomerFiscal(null);
       setFeedbackMessage(
         isOnline
           ? 'Comanda enviada correctamente.'
@@ -196,6 +197,10 @@ export function OrderComposer({ location, onClose }: OrderComposerProps) {
   const handleRequestCheck = async () => {
     setErrorMessage(null);
     try {
+      if (activeOrder && draftCustomerFiscal !== null) {
+        await updateOrderCustomerFiscal(activeOrder.id, draftCustomerFiscal);
+        setDraftCustomerFiscal(null);
+      }
       await requestCheck(location.id);
       setFeedbackMessage('Cuenta solicitada a Caja.');
     } catch (err) {
@@ -289,14 +294,16 @@ export function OrderComposer({ location, onClose }: OrderComposerProps) {
 
         {/* Optional customer fiscal info */}
         <CustomerFiscalForm
+          key={location.id}
           idPrefix={`mesonero-${location.id}`}
           compact
-          value={activeOrder ? activeOrder.customerFiscal : draftCustomerFiscal}
-          onChange={activeOrder ? undefined : setDraftCustomerFiscal}
+          value={draftCustomerFiscal ?? activeOrder?.customerFiscal}
+          onChange={setDraftCustomerFiscal}
           onSave={
             activeOrder
               ? async (next) => {
                   await updateOrderCustomerFiscal(activeOrder.id, next);
+                  setDraftCustomerFiscal(null);
                 }
               : undefined
           }
@@ -521,7 +528,13 @@ export function OrderComposer({ location, onClose }: OrderComposerProps) {
 
       {showingPreFactura && activeOrder?.preFactura && (
         <CustomerPreFacturaModal
-          preFactura={activeOrder.preFactura}
+          preFactura={{
+            ...activeOrder.preFactura,
+            customerFiscal:
+              draftCustomerFiscal ??
+              activeOrder.customerFiscal ??
+              activeOrder.preFactura.customerFiscal,
+          }}
           onClose={() => setShowingPreFactura(false)}
         />
       )}

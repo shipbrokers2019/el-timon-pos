@@ -66,13 +66,17 @@ export function MesoneroWorkspace() {
   );
 
   const openOrderById = useMemo(() => {
-    const map = new Map<string, { openedAt: string; waiterId: string; waiterName: string }>();
+    const map = new Map<
+      string,
+      { openedAt: string; waiterId: string; waiterName: string; hasPreFactura: boolean }
+    >();
     for (const order of state.orders) {
       if (order.status === 'abierta') {
         map.set(order.id, {
           openedAt: order.openedAt,
           waiterId: order.waiterId,
           waiterName: userNameById.get(order.waiterId) ?? order.waiterName,
+          hasPreFactura: Boolean(order.preFactura),
         });
       }
     }
@@ -232,7 +236,8 @@ export function MesoneroWorkspace() {
                           </div>
                         )}
 
-                        {loc.status !== 'libre' && loc.preFacturaReady && (
+                        {loc.status !== 'libre' &&
+                          (loc.preFacturaReady || activeOrder?.hasPreFactura) && (
                           <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0E7490] text-white text-[11px] font-bold">
                             <ReceiptText className="h-3 w-3" aria-hidden="true" />
                             <span>Pre-factura lista</span>

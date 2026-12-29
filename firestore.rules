@@ -101,8 +101,8 @@ rules_version = '2';
 //   - totalBs: number (optional, 0..1000000000)
 //   - exchangeRate: number | null (optional, > 0..1000000; frozen once status == 'cerrada')
 //   - voidedCount: int (optional, 0..200; immutable for mesonero)
-//   - waiterId: string (optional, 1..128 chars)
-//   - waiterName: string (optional, 1..60 chars)
+//   - waiterId: string | null (optional, 0..128 chars)
+//   - waiterName: string | null (optional, 0..60 chars)
 //   - shiftId: string | null (optional, 0..128 chars; immutable for mesonero)
 //   - customerFiscal: map | null (optional; keys: name 0..100, docId 0..40, phone 0..40, address 0..200)
 //   - preFactura: map | null (optional; must be null/absent for mesonero create, immutable for mesonero)
@@ -258,8 +258,8 @@ service cloud.firestore {
     function getAuthenticatedStationRole() {
       let hasClaim = 'role' in request.auth.token;
       let hasDoc = exists(/databases/$(database)/documents/stationAuth/$(request.auth.uid));
-      let docData = hasDoc ? get(/databases/$(database)/documents/stationAuth/$(request.auth.uid)).data : null;
-      let docActive = hasDoc && docData != null && ('active' in docData) && docData.active == true;
+      let docData = hasDoc ? get(/databases/$(database)/documents/stationAuth/$(request.auth.uid)).data : {};
+      let docActive = hasDoc && ('active' in docData) && docData.active == true;
       return hasClaim
         ? (isValidRoleValue(request.auth.token.role) && (!hasDoc || docActive) ? request.auth.token.role : null)
         : (docActive && ('role' in docData) && isValidRoleValue(docData.role) ? docData.role : null);
@@ -382,10 +382,10 @@ service cloud.firestore {
     function isValidCustomerFiscal(cf) {
       return cf is map &&
         cf.keys().hasOnly(['name', 'docId', 'phone', 'address']) &&
-        isOptionalString(cf, 'name', 0, 100) &&
-        isOptionalString(cf, 'docId', 0, 40) &&
-        isOptionalString(cf, 'phone', 0, 40) &&
-        isOptionalString(cf, 'address', 0, 200);
+        isNullableString(cf, 'name', 0, 100) &&
+        isNullableString(cf, 'docId', 0, 40) &&
+        isNullableString(cf, 'phone', 0, 40) &&
+        isNullableString(cf, 'address', 0, 200);
     }
 
     // Minimal, bounded map guard for embedded preFactura snapshot inside /orders
@@ -527,8 +527,8 @@ service cloud.firestore {
         (!('exchangeRate' in data) || data.exchangeRate == null || (data.exchangeRate is number && data.exchangeRate > 0 && data.exchangeRate <= 1000000));
 
       let metaOk = isOptionalIntRange(data, 'voidedCount', 0, 200) &&
-        isOptionalString(data, 'waiterId', 1, 128) &&
-        isOptionalString(data, 'waiterName', 1, 60) &&
+        isNullableString(data, 'waiterId', 0, 128) &&
+        isNullableString(data, 'waiterName', 0, 60) &&
         isNullableString(data, 'shiftId', 0, 128) &&
         (!('customerFiscal' in data) || data.customerFiscal == null || isValidCustomerFiscal(data.customerFiscal)) &&
         (!('preFactura' in data) || data.preFactura == null || isValidPreFactura(data.preFactura)) &&
@@ -772,18 +772,28 @@ service cloud.firestore {
         (!changed.hasAny(['pendingSync']) || request.resource.data.pendingSync == false);
     }
 
-    // Mesonero order updates:
-    // - Only open orders with 0 payments; cannot close, add payments, set preFactura, remove/void items, or reduce totalUsd.
-    function isValidMesoneroOrderUpdate() {
+    // Customer-fiscal-only update on an open order (mesonero & caja_admin):
+    // - Strictly scoped to `customerFiscal` (and optional `updatedAt`) so untouched
+    //   legacy fields on existing open orders cannot cause false permission-denied.
+    // - `affectedKeys().hasOnly(['customerFiscal', 'updatedAt'])` guarantees no other
+    //   field (status, items, payments, totalUsd, preFactura, id, locationId, etc.) changes.
+    function isValidCustomerFiscalOnlyOrderUpdate() {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return resource.data.status == 'abierta' &&
+        changed.hasOnly(['customerFiscal', 'updatedAt']) &&
+        (!('customerFiscal' in request.resource.data) ||
+          request.resource.data.customerFiscal == null ||
+          isValidCustomerFiscal(request.resource.data.customerFiscal)) &&
+        isOptionalTimestampOrIso(request.resource.data, 'updatedAt');
+    }
+
+    // Mesonero append-only item update:
+    // - Cannot shrink item list, drop totalUsd, or overwrite boundary items.
+    function isValidMesoneroOrderAppendUpdate(changed) {
       let prevItems = resource.data.items;
       let nextItems = request.resource.data.items;
 
-      return resource.data.status == 'abierta' &&
-        resource.data.payments.size() == 0 &&
-        request.resource.data.status == 'abierta' &&
-        request.resource.data.payments.size() == 0 &&
-        changed.hasOnly([
+      return changed.hasOnly([
           'items', 'subtotalUsd', 'ivaRate', 'ivaUsd', 'ivaBs',
           'totalUsd', 'totalBs', 'exchangeRate',
           'customerFiscal',
@@ -796,6 +806,18 @@ service cloud.firestore {
           nextItems[0] == prevItems[0] &&
           nextItems[prevItems.size() - 1] == prevItems[prevItems.size() - 1]
         ));
+    }
+
+    // Mesonero order updates (non-fiscal-only):
+    // - Only open orders with 0 payments; cannot close, add payments, set preFactura, remove/void items, or reduce totalUsd.
+    function isValidMesoneroOrderUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+
+      return resource.data.status == 'abierta' &&
+        resource.data.payments.size() == 0 &&
+        request.resource.data.status == 'abierta' &&
+        request.resource.data.payments.size() == 0 &&
+        isValidMesoneroOrderAppendUpdate(changed);
     }
 
     // Admin order updates:
@@ -812,6 +834,25 @@ service cloud.firestore {
           'totalUsd', 'totalBs', 'exchangeRate',
           'openedAt', 'closedAt', 'closedBy', 'shiftId'
         ]));
+    }
+
+    // Admin order settlement update (abierta -> cerrada):
+    // - Strictly bounded settlement transition for caja_admin so untouched legacy
+    //   fields on an existing open order cannot block closing the order and
+    //   releasing the table/toldo in settleBatch.
+    function isValidAdminOrderSettleUpdate() {
+      return resource.data.status == 'abierta' &&
+        request.resource.data.status == 'cerrada' &&
+        isValidAdminOrderUpdate() &&
+        request.resource.data.payments is list &&
+        request.resource.data.payments.size() >= 1 &&
+        request.resource.data.payments.size() <= 20 &&
+        request.resource.data.payments[0] is map &&
+        isValidNumberRange(request.resource.data.totalUsd, 0, 100000) &&
+        isNullableTimestampOrIso(request.resource.data, 'closedAt') &&
+        (!('customerFiscal' in request.resource.data) ||
+          request.resource.data.customerFiscal == null ||
+          isValidCustomerFiscal(request.resource.data.customerFiscal));
     }
 
     // Admin shift updates:
@@ -906,11 +947,16 @@ service cloud.firestore {
 
     function canUpdateOrder(orderId) {
       let role = currentStationRole();
-      return (role == 'caja_admin' || role == 'mesonero') &&
-        isValidOrder(request.resource.data, orderId) && (
-          (role == 'caja_admin' && isValidAdminOrderUpdate()) ||
-          (role == 'mesonero' && isValidMesoneroOrderUpdate())
-        );
+      return (role == 'caja_admin' || role == 'mesonero') && (
+        isValidCustomerFiscalOnlyOrderUpdate() ||
+        (role == 'caja_admin' && isValidAdminOrderSettleUpdate()) ||
+        (
+          isValidOrder(request.resource.data, orderId) && (
+            (role == 'caja_admin' && isValidAdminOrderUpdate()) ||
+            (role == 'mesonero' && isValidMesoneroOrderUpdate())
+          )
+        )
+      );
     }
 
     function canReadUserProfile() {

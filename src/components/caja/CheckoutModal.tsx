@@ -266,6 +266,7 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
           <CustomerFiscalForm
             idPrefix={`checkout-${order.id}`}
             compact
+            autoExpandWhenFilled
             value={customerFiscalDraft ?? order.customerFiscal}
             onChange={setCustomerFiscalDraft}
           />

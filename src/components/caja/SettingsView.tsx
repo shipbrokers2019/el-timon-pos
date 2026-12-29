@@ -366,6 +366,7 @@ export function SettingsView() {
 
   const handleResetDemo = async () => {
     setErrorMessage(null);
+    setFeedbackMessage(null);
     try {
       await resetDemoData();
       setPriceDrafts({});

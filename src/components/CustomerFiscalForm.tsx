@@ -8,6 +8,7 @@ interface CustomerFiscalFormProps {
   onSave?: (next: CustomerFiscalInfo) => Promise<void> | void;
   idPrefix: string;
   compact?: boolean;
+  autoExpandWhenFilled?: boolean;
 }
 
 export function hasAnyCustomerFiscal(cf?: CustomerFiscalInfo | null): boolean {
@@ -23,27 +24,35 @@ export function CustomerFiscalForm({
   onSave,
   idPrefix,
   compact = false,
+  autoExpandWhenFilled = false,
 }: CustomerFiscalFormProps) {
   const [name, setName] = useState(value?.name ?? '');
   const [docId, setDocId] = useState(value?.docId ?? '');
   const [phone, setPhone] = useState(value?.phone ?? '');
   const [address, setAddress] = useState(value?.address ?? '');
-  const [expanded, setExpanded] = useState<boolean>(false);
+  const [expanded, setExpanded] = useState<boolean>(
+    () => autoExpandWhenFilled && hasAnyCustomerFiscal(value),
+  );
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     setName(value?.name ?? '');
     setDocId(value?.docId ?? '');
     setPhone(value?.phone ?? '');
     setAddress(value?.address ?? '');
-  }, [value?.name, value?.docId, value?.phone, value?.address]);
+    if (autoExpandWhenFilled && hasAnyCustomerFiscal(value)) {
+      setExpanded(true);
+    }
+  }, [value?.name, value?.docId, value?.phone, value?.address, autoExpandWhenFilled]);
 
   const current: CustomerFiscalInfo = { name, docId, phone, address };
   const hasFilled = hasAnyCustomerFiscal(current);
 
   const emitChange = (patch: Partial<CustomerFiscalInfo>) => {
     setSavedNotice(false);
+    setSaveError(null);
     const next: CustomerFiscalInfo = {
       name: patch.name !== undefined ? patch.name : name,
       docId: patch.docId !== undefined ? patch.docId : docId,
@@ -60,9 +69,15 @@ export function CustomerFiscalForm({
   const handleSave = async () => {
     if (!onSave || saving) return;
     setSaving(true);
+    setSaveError(null);
     try {
       await onSave(current);
       setSavedNotice(true);
+    } catch (err) {
+      setSavedNotice(false);
+      setSaveError(
+        err instanceof Error ? err.message : 'No se pudieron guardar los datos fiscales.',
+      );
     } finally {
       setSaving(false);
     }
@@ -83,9 +98,16 @@ export function CustomerFiscalForm({
         <div className="flex items-center gap-2 min-w-0">
           <UserRound className="h-4 w-4 shrink-0 text-[#0E7490]" aria-hidden="true" />
           <div className="min-w-0">
-            <span className="text-xs font-bold text-[#0F2A36]">
-              Datos del cliente (opcional)
-            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-bold text-[#0F2A36]">
+                Datos del cliente (opcional)
+              </span>
+              {hasFilled && (
+                <span className="px-1.5 py-0.5 rounded-full bg-[#0E7490] text-white text-[10px] font-bold">
+                  Factura fiscal
+                </span>
+              )}
+            </div>
             {hasFilled && !expanded && (
               <p className="text-[11px] font-semibold text-[#0E7490] truncate">
                 {summaryText || 'Datos cargados'}
@@ -179,8 +201,12 @@ export function CustomerFiscalForm({
           </div>
 
           {onSave && (
-            <div className="flex items-center justify-between gap-2 pt-1">
-              {savedNotice ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              {saveError ? (
+                <span role="alert" className="text-[11px] font-bold text-[#B91C1C] break-words min-w-0">
+                  {saveError}
+                </span>
+              ) : savedNotice ? (
                 <span className="text-[11px] font-bold text-[#047857] inline-flex items-center gap-1">
                   <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Datos guardados en la cuenta</span>

@@ -22,7 +22,14 @@ import {
   usdToBs,
 } from '../../domain/currency';
 import { usePos } from '../../store/PosProvider';
-import type { Location, MenuCategory, MenuItem, Order, VoidDisposition } from '../../types/pos';
+import type {
+  CustomerFiscalInfo,
+  Location,
+  MenuCategory,
+  MenuItem,
+  Order,
+  VoidDisposition,
+} from '../../types/pos';
 import { CustomerFiscalForm } from '../CustomerFiscalForm';
 import {
   getElapsedMinutes,
@@ -92,6 +99,7 @@ export function CajaFloorView() {
   const [voidingItemId, setVoidingItemId] = useState<string | null>(null);
   const [voidReason, setVoidReason] = useState<string>('');
   const [voidDisposition, setVoidDisposition] = useState<VoidDisposition>('restock');
+  const [customerFiscalDraft, setCustomerFiscalDraft] = useState<CustomerFiscalInfo | null>(null);
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
@@ -193,6 +201,7 @@ export function CajaFloorView() {
     setDraftCart([]);
     setVoidingItemId(null);
     setVoidReason('');
+    setCustomerFiscalDraft(null);
     setActionError(null);
     setActionFeedback(null);
   };
@@ -303,6 +312,10 @@ export function CajaFloorView() {
     }
     setActionError(null);
     try {
+      if (customerFiscalDraft !== null) {
+        await updateOrderCustomerFiscal(selectedOrder.id, customerFiscalDraft);
+        setCustomerFiscalDraft(null);
+      }
       await createPreCuentaPrintJob(selectedOrder.id);
       setActionFeedback(
         'Pre-factura generada y enviada a la tablet del mesonero para mostrar al cliente.',
@@ -669,11 +682,15 @@ export function CajaFloorView() {
 
                   {/* Optional customer fiscal data */}
                   <CustomerFiscalForm
+                    key={selectedOrder.id}
                     idPrefix={`caja-${selectedOrder.id}`}
                     compact
-                    value={selectedOrder.customerFiscal}
+                    autoExpandWhenFilled
+                    value={customerFiscalDraft ?? selectedOrder.customerFiscal}
+                    onChange={setCustomerFiscalDraft}
                     onSave={async (next) => {
                       await updateOrderCustomerFiscal(selectedOrder.id, next);
+                      setCustomerFiscalDraft(null);
                       setActionFeedback('Datos fiscales del cliente actualizados.');
                     }}
                   />
