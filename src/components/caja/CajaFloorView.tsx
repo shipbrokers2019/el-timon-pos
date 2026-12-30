@@ -766,6 +766,38 @@ export function CajaFloorView() {
                     );
                   })()}
 
+                  {/* All items voided -> 1-tap release table */}
+                  {(selectedOrder.items.length === 0 ||
+                    selectedOrder.items.every((item) => item.voided === true)) && (
+                    <div className="p-3.5 rounded-xl bg-amber-50 border border-[#B45309]/40 space-y-2.5">
+                      <p className="text-xs sm:text-sm font-semibold text-[#92400E]">
+                        Todos los ítems de {selectedLocation.label} fueron anulados ($0,00). Puedes agregar otro producto o liberar la ubicación.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setActionError(null);
+                          try {
+                            await releaseLocation(selectedLocation.id);
+                            setSelectedLocationId(null);
+                            setActionFeedback(
+                              `${selectedLocation.label} liberada correctamente (cuenta anulada sin consumo).`,
+                            );
+                          } catch (err) {
+                            setActionError(
+                              err instanceof Error
+                                ? err.message
+                                : 'No se pudo liberar la ubicación.',
+                            );
+                          }
+                        }}
+                        className="w-full min-h-12 px-4 rounded-xl bg-[#B45309] hover:bg-[#92400E] text-white text-sm font-bold cursor-pointer"
+                      >
+                        Liberar {selectedLocation.label} (sin consumo)
+                      </button>
+                    </div>
+                  )}
+
                   {/* Primary Actions */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <button

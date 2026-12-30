@@ -1264,12 +1264,27 @@ export class FirebasePosRepository implements PosRepository {
   }
 
   async releaseLocation(locationId: string): Promise<void> {
+    const cancelledOrderIds = this.local
+      .getState()
+      .orders.filter(
+        (o) =>
+          o.status === 'abierta' &&
+          o.locationId === locationId &&
+          (o.items.length === 0 || o.items.every((item) => item.voided === true)),
+      )
+      .map((o) => o.id);
+
     await this.local.releaseLocation(locationId);
     const loc = this.local.getState().locations.find((l) => l.id === locationId);
     if (loc) {
-      this.commitNonBlocking(
-        setDoc(doc(this.db, 'locations', loc.id), stripUndefined(loc), { merge: true }),
-      );
+      const batch = writeBatch(this.db);
+      batch.set(doc(this.db, 'locations', loc.id), stripUndefined(loc), { merge: true });
+      if (this.isAdminWriter()) {
+        for (const orderId of cancelledOrderIds) {
+          batch.delete(doc(this.db, 'orders', orderId));
+        }
+      }
+      await batch.commit();
     }
   }
 

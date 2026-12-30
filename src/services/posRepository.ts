@@ -763,6 +763,16 @@ export class LocalPosRepository implements PosRepository {
   }
 
   async releaseLocation(locationId: string): Promise<void> {
+    const cancelledOpenOrderIds = new Set(
+      this.state.orders
+        .filter(
+          (o) =>
+            o.status === 'abierta' &&
+            o.locationId === locationId &&
+            (o.items.length === 0 || o.items.every((item) => item.voided === true)),
+        )
+        .map((o) => o.id),
+    );
     const updatedLocations = this.state.locations.map((loc) =>
       loc.id === locationId
         ? {
@@ -778,6 +788,10 @@ export class LocalPosRepository implements PosRepository {
 
     this.commit({
       ...this.state,
+      orders:
+        cancelledOpenOrderIds.size > 0
+          ? this.state.orders.filter((o) => !cancelledOpenOrderIds.has(o.id))
+          : this.state.orders,
       locations: updatedLocations,
     });
   }
