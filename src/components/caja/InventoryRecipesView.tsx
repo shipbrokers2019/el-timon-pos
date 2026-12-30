@@ -82,6 +82,7 @@ export function InventoryRecipesView() {
   const [newIngUnit, setNewIngUnit] = useState<Unit>('kg');
   const [newIngStock, setNewIngStock] = useState('0');
   const [newIngMinStock, setNewIngMinStock] = useState('1');
+  const [newIngUnitCost, setNewIngUnitCost] = useState('');
 
   // Edit existing ingredient inline form
   const [editingIngredient, setEditingIngredient] = useState<Ingredient | null>(null);
@@ -160,6 +161,16 @@ export function InventoryRecipesView() {
       setErrorMessage('Verifica stock inicial y stock mínimo.');
       return;
     }
+    const rawCost = newIngUnitCost.trim();
+    let unitCostUsd: number | undefined = undefined;
+    if (rawCost !== '') {
+      const parsedCost = Number(rawCost.replace(',', '.'));
+      if (!Number.isFinite(parsedCost) || parsedCost < 0) {
+        setErrorMessage('El costo unitario debe ser un número mayor o igual a 0.');
+        return;
+      }
+      unitCostUsd = parsedCost;
+    }
     setErrorMessage(null);
     try {
       await saveIngredient({
@@ -167,10 +178,12 @@ export function InventoryRecipesView() {
         unit: newIngUnit,
         stock,
         minStock,
+        ...(unitCostUsd !== undefined ? { unitCostUsd } : {}),
       });
       setNewIngName('');
       setNewIngStock('0');
       setNewIngMinStock('1');
+      setNewIngUnitCost('');
       setShowNewIngredient(false);
       setFeedbackMessage(`Insumo "${cleanName}" creado.`);
     } catch (err) {
@@ -448,6 +461,23 @@ export function InventoryRecipesView() {
                     className="w-full min-h-12 px-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] text-sm font-bold tabular-nums"
                   />
                 </div>
+                <div>
+                  <label
+                    htmlFor="new-ing-cost"
+                    className="block text-xs font-bold text-[#0F2A36] mb-1"
+                  >
+                    Costo unitario (USD / {newIngUnit})
+                  </label>
+                  <input
+                    id="new-ing-cost"
+                    type="text"
+                    inputMode="decimal"
+                    value={newIngUnitCost}
+                    onChange={(e) => setNewIngUnitCost(e.target.value)}
+                    placeholder="Ej. 4.50 (opcional)"
+                    className="w-full min-h-12 px-3 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] text-sm font-bold tabular-nums"
+                  />
+                </div>
               </div>
               <div className="flex justify-end gap-2">
                 <button
@@ -681,6 +711,7 @@ export function InventoryRecipesView() {
                     <th className="py-3 px-4">Insumo</th>
                     <th className="py-3 px-4 text-right">Stock actual</th>
                     <th className="py-3 px-4 text-right">Stock mínimo</th>
+                    <th className="py-3 px-4 text-right">Costo USD</th>
                     <th className="py-3 px-4">Estado</th>
                     <th className="py-3 px-4 text-right">Acciones</th>
                   </tr>
@@ -698,6 +729,11 @@ export function InventoryRecipesView() {
                         </td>
                         <td className="py-3 px-4 text-right font-medium text-[#0F2A36]/70 tabular-nums">
                           {formatQty(ing.minStock)} {ing.unit}
+                        </td>
+                        <td className="py-3 px-4 text-right font-bold text-[#0E7490] tabular-nums">
+                          {ing.unitCostUsd !== undefined
+                            ? `$${formatAmountVE(ing.unitCostUsd)} / ${ing.unit}`
+                            : '—'}
                         </td>
                         <td className="py-3 px-4">
                           {isCritical ? (
