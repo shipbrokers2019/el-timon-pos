@@ -9,6 +9,7 @@ import {
   Download,
   Package,
   Printer,
+  ReceiptText,
   TrendingDown,
   TrendingUp,
   Umbrella,
@@ -21,6 +22,16 @@ import {
   type ReportGranularity,
 } from '../../domain/analytics';
 import {
+  calculateOrderBreakdown,
+  formatAmountVE,
+  formatIvaPercent,
+  resolveIvaRate,
+  roundMoney,
+} from '../../domain/currency';
+import {
+  buildInvoicesReportCsv,
+  buildInvoicesReportFilename,
+  buildInvoicesReportPrintHtml,
   buildSalesReportCsv,
   buildSalesReportFilename,
   buildSalesReportPrintHtml,
@@ -28,9 +39,10 @@ import {
   triggerCsvDownload,
 } from '../../domain/salesReportExport';
 import { usePos } from '../../store/PosProvider';
-import type { PaymentMethod } from '../../types/pos';
+import type { Order, PaymentMethod } from '../../types/pos';
+import { hasAnyCustomerFiscal } from '../CustomerFiscalForm';
 
-type PeriodPreset = 'hoy' | 'semana' | 'mes' | 'anio' | 'custom';
+type PeriodPreset = 'hoy' | 'semana' | 'mes' | 'trimestre' | 'semestre' | 'anio' | 'custom';
 
 const PAYMENT_LABELS: ReadonlyArray<{ method: PaymentMethod; label: string }> = [
   { method: 'zelle', label: 'Zelle' },
@@ -117,6 +129,34 @@ function buildRange(
     };
   }
 
+  if (preset === 'trimestre') {
+    const quarterStartMonth = Math.floor(now.getMonth() / 3) * 3;
+    const quarterNum = Math.floor(now.getMonth() / 3) + 1;
+    const start = new Date(now.getFullYear(), quarterStartMonth, 1, 0, 0, 0, 0);
+    const fromStr = toLocalDateInputValue(start);
+    return {
+      fromIso: start.toISOString(),
+      toIso: endOfToday.toISOString(),
+      fromDateStr: fromStr,
+      toDateStr: todayStr,
+      label: `Trimestre T${quarterNum} (${fromStr} a ${todayStr})`,
+    };
+  }
+
+  if (preset === 'semestre') {
+    const semesterStartMonth = now.getMonth() < 6 ? 0 : 6;
+    const semesterNum = now.getMonth() < 6 ? 1 : 2;
+    const start = new Date(now.getFullYear(), semesterStartMonth, 1, 0, 0, 0, 0);
+    const fromStr = toLocalDateInputValue(start);
+    return {
+      fromIso: start.toISOString(),
+      toIso: endOfToday.toISOString(),
+      fromDateStr: fromStr,
+      toDateStr: todayStr,
+      label: `Semestre S${semesterNum} (${fromStr} a ${todayStr})`,
+    };
+  }
+
   if (preset === 'anio') {
     const start = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
     const fromStr = toLocalDateInputValue(start);
@@ -190,6 +230,8 @@ function getGranularityForPreset(preset: PeriodPreset): ReportGranularity {
       return 'day';
     case 'mes':
       return 'week';
+    case 'trimestre':
+    case 'semestre':
     case 'anio':
       return 'month';
     case 'custom':
@@ -198,9 +240,11 @@ function getGranularityForPreset(preset: PeriodPreset): ReportGranularity {
 }
 
 export function AnalyticsView() {
-  const { state } = usePos();
+  const { state, createPreCuentaPrintJob } = usePos();
   const [preset, setPreset] = useState<PeriodPreset>('hoy');
+  const [onlyWithFiscal, setOnlyWithFiscal] = useState(false);
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+  const [invoiceFeedback, setInvoiceFeedback] = useState<string | null>(null);
   const [expandedRowKey, setExpandedRowKey] = useState<string | null>(null);
   const todayStr = useMemo(() => toLocalDateInputValue(new Date()), []);
   const [customFrom, setCustomFrom] = useState<string>(todayStr);
@@ -235,6 +279,78 @@ export function AnalyticsView() {
     () => computeSalesPeriodReport(state.orders, range, granularity),
     [granularity, range, state.orders],
   );
+
+  const invoicesInPeriod = useMemo(() => {
+    const fromMs = Date.parse(range.fromIso);
+    const toMs = Date.parse(range.toIso);
+    return state.orders
+      .filter((order) => {
+        if (order.status !== 'cerrada') return false;
+        const ts = Date.parse(order.closedAt ?? order.openedAt);
+        if (Number.isNaN(ts)) return false;
+        if (ts < fromMs || ts > toMs) return false;
+        if (onlyWithFiscal && !hasAnyCustomerFiscal(order.customerFiscal)) return false;
+        return true;
+      })
+      .slice()
+      .sort(
+        (a, b) =>
+          Date.parse(b.closedAt ?? b.openedAt) - Date.parse(a.closedAt ?? a.openedAt),
+      );
+  }, [onlyWithFiscal, range.fromIso, range.toIso, state.orders]);
+
+  const invoicesSummary = useMemo(() => {
+    let subtotalUsd = 0;
+    let ivaUsd = 0;
+    let totalUsd = 0;
+    let totalBs = 0;
+    for (const order of invoicesInPeriod) {
+      const ivaRate = resolveIvaRate(order.ivaRate);
+      const bd =
+        order.subtotalUsd !== undefined && order.ivaUsd !== undefined
+          ? { subtotalUsd: order.subtotalUsd, ivaUsd: order.ivaUsd }
+          : calculateOrderBreakdown(order.items, order.exchangeRate || 1, ivaRate);
+      subtotalUsd = roundMoney(subtotalUsd + bd.subtotalUsd);
+      ivaUsd = roundMoney(ivaUsd + bd.ivaUsd);
+      totalUsd = roundMoney(totalUsd + order.totalUsd);
+      totalBs = roundMoney(totalBs + order.totalBs);
+    }
+    return { subtotalUsd, ivaUsd, totalUsd, totalBs };
+  }, [invoicesInPeriod]);
+
+  const handleExportInvoicesCsv = () => {
+    if (invoicesInPeriod.length === 0) return;
+    const csv = buildInvoicesReportCsv(
+      invoicesInPeriod,
+      state.settings.printer.restaurantName,
+      range.label,
+    );
+    const filename = buildInvoicesReportFilename(range.fromDateStr, range.toDateStr);
+    triggerCsvDownload(csv, filename);
+    setInvoiceFeedback(`Archivo ${filename} descargado para contabilidad.`);
+  };
+
+  const handlePrintInvoicesPdf = () => {
+    if (invoicesInPeriod.length === 0) return;
+    const html = buildInvoicesReportPrintHtml(
+      invoicesInPeriod,
+      state.settings.printer.restaurantName,
+      range.label,
+    );
+    const opened = openPrintableSalesReport(html);
+    if (!opened) {
+      setInvoiceFeedback('Activa las ventanas emergentes del navegador para guardar o imprimir el PDF.');
+    } else {
+      setInvoiceFeedback(null);
+    }
+  };
+
+  const formatOrderDateTime = (order: Order): string => {
+    const raw = order.closedAt ?? order.openedAt;
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return raw;
+    return parsed.toLocaleString('es-VE', { dateStyle: 'short', timeStyle: 'short' });
+  };
 
   const handleExportCsv = () => {
     if (periodReport.rows.length === 0) {
@@ -311,6 +427,8 @@ export function AnalyticsView() {
               { id: 'hoy', label: 'Hoy' },
               { id: 'semana', label: 'Esta semana' },
               { id: 'mes', label: 'Este mes' },
+              { id: 'trimestre', label: 'Trimestre' },
+              { id: 'semestre', label: 'Semestre' },
               { id: 'anio', label: 'Este año' },
               { id: 'custom', label: 'Por período' },
             ] as const
@@ -620,6 +738,194 @@ export function AnalyticsView() {
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
+      </section>
+
+      {/* Detailed Invoices Report for Accounting */}
+      <section className="bg-white border border-[#E5DFD3] rounded-2xl overflow-hidden">
+        <div className="px-5 py-4 bg-[#F2EDE4] border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <ReceiptText className="h-4 w-4 text-[#0E7490]" aria-hidden="true" />
+              <h2 className="text-base font-extrabold text-[#0F2A36]">
+                Reporte de Facturas y Comprobantes
+              </h2>
+              <span className="px-2 py-0.5 rounded-full bg-[#0E7490] text-white text-xs font-bold tabular-nums">
+                {invoicesInPeriod.length}
+              </span>
+            </div>
+            <p className="text-xs font-medium text-[#0F2A36]/70 mt-0.5">
+              Listado detallado de todas las cuentas cobradas · {range.label}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="min-h-11 px-3 rounded-xl border border-[#E5DFD3] bg-white inline-flex items-center gap-2 text-xs font-bold text-[#0F2A36] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={onlyWithFiscal}
+                onChange={(e) => setOnlyWithFiscal(e.target.checked)}
+                className="h-4 w-4 accent-[#0E7490]"
+              />
+              <span>Solo con datos fiscales</span>
+            </label>
+
+            <button
+              type="button"
+              disabled={invoicesInPeriod.length === 0}
+              onClick={handleExportInvoicesCsv}
+              className="min-h-11 px-3.5 rounded-xl border border-[#047857]/40 bg-[#047857] hover:bg-[#065F46] disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Download className="h-4 w-4" aria-hidden="true" />
+              <span>Exportar Excel (CSV)</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={invoicesInPeriod.length === 0}
+              onClick={handlePrintInvoicesPdf}
+              className="min-h-11 px-3.5 rounded-xl border border-[#0E7490]/40 bg-white hover:bg-[#FAF8F4] disabled:opacity-45 text-[#0E7490] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Printer className="h-4 w-4" aria-hidden="true" />
+              <span>Imprimir / PDF</span>
+            </button>
+          </div>
+        </div>
+
+        {invoiceFeedback && (
+          <div
+            role="status"
+            className="mx-5 mt-4 p-3 rounded-xl bg-[#047857]/10 border border-[#047857]/30 text-xs font-semibold text-[#047857]"
+          >
+            {invoiceFeedback}
+          </div>
+        )}
+
+        {invoicesInPeriod.length === 0 ? (
+          <p className="p-5 text-sm text-[#0F2A36]/70">
+            {onlyWithFiscal
+              ? 'No hay facturas con datos fiscales registrados en este período.'
+              : 'No hay facturas cobradas en el período seleccionado.'}
+          </p>
+        ) : (
+          <div className="p-5 overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead>
+                <tr className="border-b border-[#E5DFD3] text-[11px] font-bold uppercase tracking-wider text-[#0F2A36]/65">
+                  <th className="py-2.5 pr-3">Fecha / Hora</th>
+                  <th className="py-2.5 pr-3">Mesa / Mesonero</th>
+                  <th className="py-2.5 pr-3">Cliente / CI-RIF</th>
+                  <th className="py-2.5 pr-3 text-right">Subtotal</th>
+                  <th className="py-2.5 pr-3 text-right">IVA</th>
+                  <th className="py-2.5 pr-3 text-right">Total USD</th>
+                  <th className="py-2.5 pr-3 text-right">Total Bs</th>
+                  <th className="py-2.5 pr-3">Pagos</th>
+                  <th className="py-2.5 text-right">Ticket</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5DFD3]">
+                {invoicesInPeriod.map((order) => {
+                  const ivaRate = resolveIvaRate(order.ivaRate);
+                  const bd =
+                    order.subtotalUsd !== undefined && order.ivaUsd !== undefined
+                      ? { subtotalUsd: order.subtotalUsd, ivaUsd: order.ivaUsd, ivaRate }
+                      : calculateOrderBreakdown(order.items, order.exchangeRate || 1, ivaRate);
+                  const cf = order.customerFiscal;
+                  const hasFiscal = hasAnyCustomerFiscal(cf);
+
+                  return (
+                    <tr key={order.id} className="hover:bg-[#FAF8F4]">
+                      <td className="py-3 pr-3 whitespace-nowrap font-semibold text-[#0F2A36] tabular-nums">
+                        {formatOrderDateTime(order)}
+                      </td>
+                      <td className="py-3 pr-3">
+                        <p className="font-bold text-[#0F2A36]">{order.locationLabel}</p>
+                        <p className="text-[11px] font-medium text-[#0F2A36]/65">
+                          {order.waiterName}
+                        </p>
+                      </td>
+                      <td className="py-3 pr-3">
+                        {hasFiscal ? (
+                          <div>
+                            <p className="font-bold text-[#0F2A36]">
+                              {cf?.name?.trim() || 'Cliente'}
+                            </p>
+                            <p className="text-[11px] font-semibold text-[#0E7490] tabular-nums">
+                              {[cf?.docId?.trim(), cf?.phone?.trim()]
+                                .filter(Boolean)
+                                .join(' · ') || 'Datos cargados'}
+                            </p>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-[#0F2A36]/55">Consumidor final</span>
+                        )}
+                      </td>
+                      <td className="py-3 pr-3 text-right font-semibold text-[#0F2A36] tabular-nums whitespace-nowrap">
+                        ${formatAmountVE(bd.subtotalUsd)}
+                      </td>
+                      <td className="py-3 pr-3 text-right font-semibold text-[#0F2A36]/80 tabular-nums whitespace-nowrap">
+                        ${formatAmountVE(bd.ivaUsd)}{' '}
+                        <span className="text-[10px] text-[#0F2A36]/55">
+                          ({formatIvaPercent(bd.ivaRate)})
+                        </span>
+                      </td>
+                      <td className="py-3 pr-3 text-right font-extrabold text-[#0F2A36] tabular-nums whitespace-nowrap">
+                        ${formatAmountVE(order.totalUsd)}
+                      </td>
+                      <td className="py-3 pr-3 text-right font-bold text-[#047857] tabular-nums whitespace-nowrap">
+                        Bs {formatAmountVE(order.totalBs)}
+                      </td>
+                      <td className="py-3 pr-3 text-xs font-medium text-[#0F2A36]/80">
+                        {order.payments.map((p) => {
+                          const meta = PAYMENT_LABELS.find((m) => m.method === p.method);
+                          const amt =
+                            p.currency === 'USD'
+                              ? `$${formatAmountVE(p.amountNative)}`
+                              : `Bs ${formatAmountVE(p.amountNative)}`;
+                          return (
+                            <div key={p.id} className="whitespace-nowrap tabular-nums">
+                              {meta?.label ?? p.method}: <strong>{amt}</strong>
+                            </div>
+                          );
+                        })}
+                      </td>
+                      <td className="py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => void createPreCuentaPrintJob(order.id)}
+                          className="min-h-10 px-3 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] hover:bg-[#F2EDE4] text-xs font-bold text-[#0F2A36] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <Printer className="h-3.5 w-3.5 text-[#0E7490]" aria-hidden="true" />
+                          <span>80mm</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-[#0E7490]/30 bg-[#0E7490]/8 font-extrabold text-[#0F2A36]">
+                  <td colSpan={3} className="py-3 pr-3">
+                    TOTAL ({invoicesInPeriod.length}{' '}
+                    {invoicesInPeriod.length === 1 ? 'factura' : 'facturas'})
+                  </td>
+                  <td className="py-3 pr-3 text-right tabular-nums whitespace-nowrap">
+                    ${formatAmountVE(invoicesSummary.subtotalUsd)}
+                  </td>
+                  <td className="py-3 pr-3 text-right tabular-nums whitespace-nowrap">
+                    ${formatAmountVE(invoicesSummary.ivaUsd)}
+                  </td>
+                  <td className="py-3 pr-3 text-right tabular-nums whitespace-nowrap">
+                    ${formatAmountVE(invoicesSummary.totalUsd)}
+                  </td>
+                  <td className="py-3 pr-3 text-right text-[#047857] tabular-nums whitespace-nowrap">
+                    Bs {formatAmountVE(invoicesSummary.totalBs)}
+                  </td>
+                  <td colSpan={2} />
+                </tr>
+              </tfoot>
+            </table>
           </div>
         )}
       </section>

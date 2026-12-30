@@ -1063,9 +1063,10 @@ export function CajaFloorView() {
         <CheckoutModal
           order={checkoutOrder}
           onClose={() => setCheckoutOrder(null)}
-          onSettled={() => {
+          onSettled={(closedOrder) => {
             setActionFeedback('Cuenta cobrada y cerrada correctamente.');
             setSelectedLocationId(null);
+            void createPreCuentaPrintJob(closedOrder.id);
           }}
         />
       )}

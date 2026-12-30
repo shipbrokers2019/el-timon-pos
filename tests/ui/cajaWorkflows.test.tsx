@@ -98,10 +98,13 @@ describe('Caja / Admin Complete Suite & App Wiring', () => {
     await user.click(within(dialog).getByRole('button', { name: /Pagar restante/i }));
     await user.click(within(dialog).getByRole('button', { name: /Agregar pago/i }));
 
-    // Confirm settlement
+    // Confirm settlement -> closes checkout modal and automatically opens 80mm receipt preview
     expect(confirmBtn).toBeEnabled();
     await user.click(confirmBtn);
 
+    const receiptDialog = await screen.findByRole('dialog');
+    expect(within(receiptDialog).getByText(/COMPROBANTE DE PAGO/i)).toBeInTheDocument();
+    await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });

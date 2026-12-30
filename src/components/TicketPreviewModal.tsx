@@ -45,8 +45,12 @@ export function buildTicketPrintTitle(job: PrintJob): string {
   switch (job.type) {
     case 'cierre':
       return `Cierre de Caja ${stamp}`;
-    case 'precuenta':
-      return afterDot ? `Precuenta ${afterDot} ${stamp}` : `Precuenta ${stamp}`;
+    case 'precuenta': {
+      const prefix = job.title.toLowerCase().startsWith('comprobante')
+        ? 'Comprobante'
+        : 'Precuenta';
+      return afterDot ? `${prefix} ${afterDot} ${stamp}` : `${prefix} ${stamp}`;
+    }
     case 'comanda':
       return `${sanitizeFilenamePart(job.title)} ${stamp}`;
     case 'anulacion':
@@ -54,6 +58,116 @@ export function buildTicketPrintTitle(job: PrintJob): string {
     case 'prueba':
       return `Prueba 80mm ${stamp}`;
   }
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function printThermalTicketInIframe(textPreview: string, documentTitle: string): void {
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  iframe.style.visibility = 'hidden';
+
+  document.body.appendChild(iframe);
+
+  const frameDoc = iframe.contentDocument ?? iframe.contentWindow?.document;
+  const frameWin = iframe.contentWindow;
+  if (!frameDoc || !frameWin) {
+    iframe.remove();
+    window.print();
+    return;
+  }
+
+  const html = `<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(documentTitle)}</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+      color: #000000;
+    }
+    body {
+      padding: 6mm;
+      display: flex;
+      justify-content: flex-start;
+    }
+    pre {
+      margin: 0;
+      padding: 4mm;
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      font-family: "Courier New", Consolas, "Liberation Mono", Menlo, monospace;
+      font-size: 9.5pt;
+      line-height: 1.35;
+      white-space: pre;
+      overflow: visible;
+      width: max-content;
+      color: #000000;
+      background: #ffffff;
+    }
+    @media print {
+      @page {
+        margin: 6mm;
+      }
+      body {
+        padding: 0;
+      }
+      pre {
+        border: none;
+        padding: 0;
+        font-size: 9pt;
+      }
+    }
+  </style>
+</head>
+<body><pre>${escapeHtml(textPreview)}</pre></body>
+</html>`;
+
+  frameDoc.open();
+  frameDoc.write(html);
+  frameDoc.close();
+
+  const prevTitle = document.title;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    document.title = prevTitle;
+    if (iframe.parentNode) {
+      iframe.parentNode.removeChild(iframe);
+    }
+  };
+
+  frameWin.addEventListener('afterprint', cleanup, { once: true });
+
+  window.setTimeout(() => {
+    try {
+      document.title = documentTitle;
+      frameWin.focus();
+      frameWin.print();
+    } catch {
+      cleanup();
+    }
+  }, 120);
+
+  window.setTimeout(cleanup, 60_000);
 }
 
 export function TicketPreviewModal({ job, onClose }: TicketPreviewModalProps) {
@@ -141,17 +255,10 @@ export function TicketPreviewModal({ job, onClose }: TicketPreviewModalProps) {
           <button
             type="button"
             onClick={() => {
-              const prevTitle = document.title;
-              document.title = buildTicketPrintTitle(resolvedJob);
-              let restored = false;
-              const restoreTitle = () => {
-                if (restored) return;
-                restored = true;
-                document.title = prevTitle;
-              };
-              window.addEventListener('afterprint', restoreTitle, { once: true });
-              window.print();
-              window.setTimeout(restoreTitle, 1500);
+              printThermalTicketInIframe(
+                resolvedJob.textPreview,
+                buildTicketPrintTitle(resolvedJob),
+              );
             }}
             className="min-h-12 px-4 rounded-xl bg-[#0E7490] hover:bg-[#0B5E75] text-sm font-bold text-white inline-flex items-center gap-2 cursor-pointer"
           >

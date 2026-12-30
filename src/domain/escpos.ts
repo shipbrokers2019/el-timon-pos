@@ -164,7 +164,17 @@ function formatColumns(left: string, right: string, width = TICKET_WIDTH): strin
 }
 
 function formatTimestamp(iso: string): string {
-  return iso.replace('T', ' ').slice(0, 19);
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return iso.replace('T', ' ').slice(0, 19);
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const day = pad(parsed.getDate());
+  const month = pad(parsed.getMonth() + 1);
+  const year = parsed.getFullYear();
+  const hours = pad(parsed.getHours());
+  const minutes = pad(parsed.getMinutes());
+  return `${day}/${month}/${year} ${hours}:${minutes}`;
 }
 
 interface TicketSections {
@@ -236,9 +246,10 @@ function buildTicketSections(payload: TicketPayload): TicketSections {
       const breakdown = calculateOrderBreakdown(activeItems, exchangeRate, ivaRate);
       const ivaPctLabel = formatIvaPercent(breakdown.ivaRate);
 
+      const isClosed = order.status === 'cerrada';
       const headerLines = [
         ...centerText(restaurantName.toUpperCase()),
-        ...centerText('PRECUENTA'),
+        ...centerText(isClosed ? 'COMPROBANTE DE PAGO' : 'PRECUENTA'),
       ];
 
       const bodyLines: string[] = [];
@@ -290,6 +301,21 @@ function buildTicketSections(payload: TicketPayload): TicketSections {
         formatColumns('TOTAL A COBRAR USD:', `$${formatAmountVE(breakdown.totalUsd)}`),
         formatColumns('TOTAL A COBRAR Bs:', `Bs ${formatAmountVE(breakdown.totalBs)}`),
         formatColumns('Tasa BCV:', `${formatAmountVE(exchangeRate)} Bs/$`),
+      );
+
+      if (isClosed && order.payments.length > 0) {
+        bodyLines.push(DIVIDER_LINE, 'PAGOS REGISTRADOS:');
+        for (const payment of order.payments) {
+          const methodLabel = PAYMENT_METHOD_LABELS[payment.method];
+          const amountLabel =
+            payment.currency === 'USD'
+              ? `$${formatAmountVE(payment.amountNative)}`
+              : `Bs ${formatAmountVE(payment.amountNative)}`;
+          bodyLines.push(formatColumns(methodLabel, amountLabel));
+        }
+      }
+
+      bodyLines.push(
         DOUBLE_DIVIDER_LINE,
         ...centerText('DOCUMENTO NO FISCAL'),
       );

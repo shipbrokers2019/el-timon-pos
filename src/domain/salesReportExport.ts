@@ -1,4 +1,68 @@
+import type { Order, PaymentMethod } from '../types/pos';
 import type { ReportGranularity, SalesPeriodReport, SalesPeriodTotals } from './analytics';
+import {
+  calculateOrderBreakdown,
+  formatAmountVE,
+  formatIvaPercent,
+  resolveIvaRate,
+  roundMoney,
+} from './currency';
+
+const INVOICE_METHOD_LABELS: Record<PaymentMethod, string> = {
+  zelle: 'Zelle',
+  efectivo_usd: 'Efectivo USD',
+  pago_movil: 'Pago Móvil',
+  debito_punto: 'Débito/Punto',
+  efectivo_bs: 'Efectivo Bs',
+};
+
+function formatInvoiceDateTime(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('es-VE', { dateStyle: 'short', timeStyle: 'short' });
+}
+
+function summarizeOrderPaymentsText(order: Order): string {
+  if (order.payments.length === 0) return '—';
+  return order.payments
+    .map((p) => {
+      const label = INVOICE_METHOD_LABELS[p.method];
+      const amt =
+        p.currency === 'USD'
+          ? `$${formatAmountVE(p.amountNative)}`
+          : `Bs ${formatAmountVE(p.amountNative)}`;
+      return `${label} ${amt}`;
+    })
+    .join(' + ');
+}
+
+function resolveOrderAmounts(order: Order) {
+  const ivaRate = resolveIvaRate(order.ivaRate);
+  if (
+    order.subtotalUsd !== undefined &&
+    order.ivaUsd !== undefined &&
+    order.ivaBs !== undefined
+  ) {
+    return {
+      subtotalUsd: order.subtotalUsd,
+      ivaRate,
+      ivaUsd: order.ivaUsd,
+      ivaBs: order.ivaBs,
+      totalUsd: order.totalUsd,
+      totalBs: order.totalBs,
+    };
+  }
+  const bd = calculateOrderBreakdown(order.items, order.exchangeRate || 1, ivaRate);
+  return {
+    subtotalUsd: bd.subtotalUsd,
+    ivaRate: bd.ivaRate,
+    ivaUsd: bd.ivaUsd,
+    ivaBs: bd.ivaBs,
+    totalUsd: order.totalUsd || bd.totalUsd,
+    totalBs: order.totalBs || bd.totalBs,
+  };
+}
 
 const GRANULARITY_TITLES: Record<ReportGranularity, string> = {
   day: 'Diario',
@@ -382,4 +446,208 @@ export function openPrintableSalesReport(html: string): boolean {
   // Fallback cleanup if afterprint does not fire
   setTimeout(cleanup, 60_000);
   return true;
+}
+
+export function buildInvoicesReportFilename(fromDate: string, toDate: string): string {
+  return `reporte-facturas-${fromDate}-a-${toDate}.csv`;
+}
+
+export function buildInvoicesReportCsv(
+  orders: Order[],
+  restaurantName: string,
+  rangeLabel: string,
+): string {
+  let sumSubtotalUsd = 0;
+  let sumIvaUsd = 0;
+  let sumIvaBs = 0;
+  let sumTotalUsd = 0;
+  let sumTotalBs = 0;
+
+  const dataLines = orders.map((order) => {
+    const a = resolveOrderAmounts(order);
+    sumSubtotalUsd = roundMoney(sumSubtotalUsd + a.subtotalUsd);
+    sumIvaUsd = roundMoney(sumIvaUsd + a.ivaUsd);
+    sumIvaBs = roundMoney(sumIvaBs + a.ivaBs);
+    sumTotalUsd = roundMoney(sumTotalUsd + a.totalUsd);
+    sumTotalBs = roundMoney(sumTotalBs + a.totalBs);
+
+    const cf = order.customerFiscal;
+    return [
+      order.id,
+      formatInvoiceDateTime(order.closedAt ?? order.openedAt),
+      order.locationLabel,
+      order.waiterName,
+      cf?.name?.trim() || 'Consumidor final',
+      cf?.docId?.trim() || '',
+      cf?.phone?.trim() || '',
+      cf?.address?.trim() || '',
+      money(a.subtotalUsd),
+      formatIvaPercent(a.ivaRate),
+      money(a.ivaUsd),
+      money(a.ivaBs),
+      money(a.totalUsd),
+      money(a.totalBs),
+      money(order.exchangeRate),
+      summarizeOrderPaymentsText(order),
+    ]
+      .map(escapeCsvCell)
+      .join(',');
+  });
+
+  const totalLine = [
+    'TOTAL',
+    `${orders.length} factura(s)`,
+    '',
+    '',
+    '',
+    '',
+    '',
+    '',
+    money(sumSubtotalUsd),
+    '',
+    money(sumIvaUsd),
+    money(sumIvaBs),
+    money(sumTotalUsd),
+    money(sumTotalBs),
+    '',
+    '',
+  ]
+    .map(escapeCsvCell)
+    .join(',');
+
+  const headerLines = [
+    [escapeCsvCell('Reporte de Facturas'), escapeCsvCell(restaurantName)].join(','),
+    [escapeCsvCell('Período'), escapeCsvCell(rangeLabel)].join(','),
+    '',
+    [
+      'N° Orden',
+      'Fecha y Hora',
+      'Mesa / Toldo',
+      'Mesonero',
+      'Cliente / Razón Social',
+      'Cédula / RIF',
+      'Teléfono',
+      'Dirección',
+      'Subtotal USD',
+      'IVA %',
+      'IVA USD',
+      'IVA Bs',
+      'Total USD',
+      'Total Bs',
+      'Tasa BCV',
+      'Métodos de Pago',
+    ]
+      .map(escapeCsvCell)
+      .join(','),
+  ];
+
+  return `\uFEFF${[...headerLines, ...dataLines, totalLine].join('\r\n')}\r\n`;
+}
+
+export function buildInvoicesReportPrintHtml(
+  orders: Order[],
+  restaurantName: string,
+  rangeLabel: string,
+): string {
+  const safeRange = rangeLabel.replace(/[\\/:*?"<>|]+/g, '-').trim();
+  const title = `Reporte de Facturas ${safeRange} — ${restaurantName}`;
+  const generatedAt = new Date().toLocaleString('es-VE', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  });
+
+  let sumSubtotalUsd = 0;
+  let sumIvaUsd = 0;
+  let sumTotalUsd = 0;
+  let sumTotalBs = 0;
+
+  const rowsHtml = orders
+    .map((order) => {
+      const a = resolveOrderAmounts(order);
+      sumSubtotalUsd = roundMoney(sumSubtotalUsd + a.subtotalUsd);
+      sumIvaUsd = roundMoney(sumIvaUsd + a.ivaUsd);
+      sumTotalUsd = roundMoney(sumTotalUsd + a.totalUsd);
+      sumTotalBs = roundMoney(sumTotalBs + a.totalBs);
+
+      const cf = order.customerFiscal;
+      const clientName = cf?.name?.trim() || 'Consumidor final';
+      const clientDoc = cf?.docId?.trim() || '—';
+
+      return `
+      <tr>
+        <td class="nowrap">${escapeHtml(formatInvoiceDateTime(order.closedAt ?? order.openedAt))}</td>
+        <td><strong>${escapeHtml(order.locationLabel)}</strong><br/><span class="sub">${escapeHtml(order.waiterName)}</span></td>
+        <td><strong>${escapeHtml(clientName)}</strong><br/><span class="sub">${escapeHtml(clientDoc)}</span></td>
+        <td class="num">$${formatAmountVE(a.subtotalUsd)}</td>
+        <td class="num">$${formatAmountVE(a.ivaUsd)} <span class="sub">(${escapeHtml(formatIvaPercent(a.ivaRate))})</span></td>
+        <td class="num"><strong>$${formatAmountVE(a.totalUsd)}</strong></td>
+        <td class="num ves">Bs ${formatAmountVE(a.totalBs)}</td>
+        <td>${escapeHtml(summarizeOrderPaymentsText(order))}</td>
+      </tr>`;
+    })
+    .join('');
+
+  return `<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(title)}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color: #0F2A36; margin: 18px; }
+    header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0E7490; padding-bottom: 10px; margin-bottom: 14px; }
+    h1 { margin: 0 0 4px; font-size: 17px; }
+    .meta { font-size: 11px; color: #475569; }
+    table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    th, td { border: 1px solid #CBD5E1; padding: 6px 8px; text-align: left; vertical-align: top; }
+    thead th { background: #F1F5F9; font-weight: 700; color: #334155; }
+    tbody tr:nth-child(even) { background: #FAFAFA; }
+    tfoot td { background: #E0F2FE; font-weight: 800; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .nowrap { white-space: nowrap; }
+    .sub { font-size: 10px; color: #64748B; }
+    .ves { color: #047857; font-weight: 700; }
+    @media print {
+      body { margin: 0; }
+      @page { size: landscape; margin: 10mm; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>${escapeHtml(restaurantName)} — Reporte de Facturas (${orders.length})</h1>
+      <div class="meta">Período: ${escapeHtml(rangeLabel)}</div>
+    </div>
+    <div class="meta">Generado: ${escapeHtml(generatedAt)}</div>
+  </header>
+  <table>
+    <thead>
+      <tr>
+        <th>Fecha / Hora</th>
+        <th>Mesa / Mesonero</th>
+        <th>Cliente / CI-RIF</th>
+        <th class="num">Subtotal</th>
+        <th class="num">IVA</th>
+        <th class="num">Total USD</th>
+        <th class="num">Total Bs</th>
+        <th>Pagos</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rowsHtml}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td colspan="3">TOTAL (${orders.length} factura${orders.length === 1 ? '' : 's'})</td>
+        <td class="num">$${formatAmountVE(sumSubtotalUsd)}</td>
+        <td class="num">$${formatAmountVE(sumIvaUsd)}</td>
+        <td class="num">$${formatAmountVE(sumTotalUsd)}</td>
+        <td class="num ves">Bs ${formatAmountVE(sumTotalBs)}</td>
+        <td></td>
+      </tr>
+    </tfoot>
+  </table>
+</body>
+</html>`;
 }

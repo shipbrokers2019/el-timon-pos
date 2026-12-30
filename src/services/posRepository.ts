@@ -1345,10 +1345,11 @@ export class LocalPosRepository implements PosRepository {
       generatedAt: nowIso,
     };
 
+    const isClosedOrder = order.status === 'cerrada';
     const printJob = buildPrintJobRecord({
       type: 'precuenta',
       referenceId: order.id,
-      title: `Precuenta · ${order.locationLabel}`,
+      title: `${isClosedOrder ? 'Comprobante' : 'Precuenta'} · ${order.locationLabel}`,
       payload: {
         type: 'precuenta',
         restaurantName: printer.restaurantName,
@@ -1362,14 +1363,16 @@ export class LocalPosRepository implements PosRepository {
       createdAt: nowIso,
     });
 
-    const updatedOrders = this.state.orders.map((o) =>
-      o.id === order.id ? { ...o, preFactura } : o,
-    );
-    const updatedLocations = this.state.locations.map((loc) =>
-      loc.id === order.locationId && order.status === 'abierta'
-        ? { ...loc, preFacturaReady: true, kitchenReadyAlert: false }
-        : loc,
-    );
+    const updatedOrders = isClosedOrder
+      ? this.state.orders
+      : this.state.orders.map((o) => (o.id === order.id ? { ...o, preFactura } : o));
+    const updatedLocations = isClosedOrder
+      ? this.state.locations
+      : this.state.locations.map((loc) =>
+          loc.id === order.locationId
+            ? { ...loc, preFacturaReady: true, kitchenReadyAlert: false }
+            : loc,
+        );
     const updatedComandas = this.state.comandas.map((comanda) =>
       comanda.orderId === order.id &&
       comanda.status !== 'lista' &&
