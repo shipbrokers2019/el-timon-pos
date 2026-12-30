@@ -257,11 +257,11 @@ export function CajaFloorView() {
   };
 
   const handleMoveTable = async () => {
-    if (!selectedOrder || !moveTargetId) return;
+    if (!selectedLocation || !selectedOrder || !moveTargetId) return;
     setActionError(null);
     setMovingOrMerging(true);
     try {
-      const moved = await moveOrderToLocation(selectedOrder.id, moveTargetId);
+      const moved = await moveOrderToLocation(selectedLocation.id, moveTargetId);
       setSelectedLocationId(moved.locationId);
       setShowMovePanel(false);
       setMoveTargetId('');
@@ -274,11 +274,11 @@ export function CajaFloorView() {
   };
 
   const handleMergeTable = async () => {
-    if (!selectedOrder || !mergeTargetOrderId) return;
+    if (!selectedLocation || !selectedOrder || !mergeTargetOrderId) return;
     setActionError(null);
     setMovingOrMerging(true);
     try {
-      const merged = await mergeOrders(selectedOrder.id, mergeTargetOrderId);
+      const merged = await mergeOrders(selectedLocation.id, mergeTargetOrderId);
       setSelectedLocationId(merged.locationId);
       setShowMergePanel(false);
       setMergeTargetOrderId('');
@@ -867,7 +867,7 @@ export function CajaFloorView() {
                         >
                           <option value="">Selecciona cuenta destino...</option>
                           {otherOpenOrders.map((o) => (
-                            <option key={o.id} value={o.id}>
+                            <option key={o.id} value={o.locationId}>
                               {o.locationLabel} (${formatAmountVE(o.totalUsd)})
                             </option>
                           ))}
