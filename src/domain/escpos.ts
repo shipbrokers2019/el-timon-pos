@@ -330,6 +330,10 @@ function buildTicketSections(payload: TicketPayload): TicketSections {
         ...centerText('CIERRE DE TURNO'),
       ];
 
+      const effectiveRate =
+        shift.exchangeRateAtClose ??
+        (shift.totalSalesUsd > 0 ? shift.totalSalesBs / shift.totalSalesUsd : undefined);
+
       const bodyLines: string[] = [
         DOUBLE_DIVIDER_LINE,
         ...wrapLine(`Turno: ${shift.id}`),
@@ -339,6 +343,9 @@ function buildTicketSections(payload: TicketPayload): TicketSections {
         formatColumns('Ordenes cerradas:', String(shift.ordersCount)),
         formatColumns('Total USD:', `$${formatAmountVE(shift.totalSalesUsd)}`),
         formatColumns('Total Bs:', `Bs ${formatAmountVE(shift.totalSalesBs)}`),
+        ...(effectiveRate && Number.isFinite(effectiveRate) && effectiveRate > 0
+          ? [formatColumns('Tasa BCV:', `${formatAmountVE(effectiveRate)} Bs/$`)]
+          : []),
         DIVIDER_LINE,
         ...wrapLine('DESGLOSE POR METODO DE PAGO:'),
       ];

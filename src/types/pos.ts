@@ -195,6 +195,7 @@ export interface Shift {
   openedBy: string;
   closedAt?: string;
   closedBy?: string;
+  exchangeRateAtClose?: number;
   status: 'abierto' | 'cerrado';
   notes?: string;
   totalSalesUsd: number;

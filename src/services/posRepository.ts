@@ -1017,6 +1017,7 @@ export class LocalPosRepository implements PosRepository {
       status: 'cerrado',
       closedAt: nowIso,
       closedBy: userId,
+      exchangeRateAtClose: this.state.settings.exchangeRate,
       notes,
       ordersCount: shiftOrders.length,
       totalSalesUsd: roundMoney(

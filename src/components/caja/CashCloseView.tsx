@@ -133,7 +133,7 @@ export function CashCloseView() {
     const existing = state.printJobs.find(
       (job) => job.type === 'cierre' && job.referenceId === shift.id,
     );
-    if (existing) {
+    if (existing && existing.textPreview.includes('Tasa BCV:')) {
       void reprintJob(existing);
       return;
     }
