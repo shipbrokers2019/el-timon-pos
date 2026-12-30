@@ -122,7 +122,8 @@ export function buildSalesReportPrintHtml(
   restaurantName: string,
   rangeLabel: string,
 ): string {
-  const title = `Reporte de Ventas ${GRANULARITY_TITLES[report.granularity]} — ${restaurantName}`;
+  const safeRange = rangeLabel.replace(/[\\/:*?"<>|]+/g, '-').trim();
+  const title = `Reporte de Ventas ${GRANULARITY_TITLES[report.granularity]} ${safeRange} — ${restaurantName}`;
   const generatedAt = new Date().toLocaleString('es-VE', {
     dateStyle: 'short',
     timeStyle: 'short',
@@ -338,7 +339,27 @@ export function openPrintableSalesReport(html: string): boolean {
   frameDoc.write(html);
   frameDoc.close();
 
+  const titleMatch = html.match(/<title>([^<]+)<\/title>/i);
+  const printTitle = titleMatch
+    ? titleMatch[1]
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/[\\/:*?"<>|]+/g, '-')
+        .trim()
+    : null;
+  const prevParentTitle = document.title;
+
+  const restoreTitle = () => {
+    if (printTitle) {
+      document.title = prevParentTitle;
+    }
+  };
+
   const cleanup = () => {
+    restoreTitle();
     if (iframe.parentNode) {
       iframe.parentNode.removeChild(iframe);
     }
@@ -348,6 +369,9 @@ export function openPrintableSalesReport(html: string): boolean {
 
   setTimeout(() => {
     try {
+      if (printTitle) {
+        document.title = printTitle;
+      }
       frameWin.focus();
       frameWin.print();
     } catch {

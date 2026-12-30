@@ -15,7 +15,9 @@ import {
   calculatePaymentSummary,
   createPaymentEntry,
   formatAmountVE,
+  formatIvaPercent,
   getMethodCurrency,
+  resolveIvaRate,
   usdToBs,
 } from '../../domain/currency';
 import { usePos } from '../../store/PosProvider';
@@ -90,9 +92,10 @@ function renderMethodIcon(method: PaymentMethod) {
 export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps) {
   const { state, settleOrder, updateOrderCustomerFiscal } = usePos();
   const rate = state.settings.exchangeRate;
+  const ivaRate = resolveIvaRate(state.settings.ivaRate);
   const breakdown = useMemo(
-    () => calculateOrderBreakdown(order.items, rate),
-    [order.items, rate],
+    () => calculateOrderBreakdown(order.items, rate, ivaRate),
+    [order.items, rate, ivaRate],
   );
   const totalUsd = breakdown.totalUsd;
 
@@ -218,7 +221,7 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
               Cobrar y cerrar · {order.locationLabel}
             </h2>
             <p className="text-xs font-medium text-[#0F2A36]/70 tabular-nums">
-              Tasa BCV: 1 USD = {formatAmountVE(rate)} Bs · Incluye IVA (16%)
+              Tasa BCV: 1 USD = {formatAmountVE(rate)} Bs · Incluye IVA ({formatIvaPercent(breakdown.ivaRate)})
             </p>
           </div>
           <button
@@ -242,7 +245,7 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
                 <strong className="text-[#0F2A36]">${formatAmountVE(breakdown.subtotalUsd)}</strong>
               </div>
               <div className="text-right">
-                <span>IVA ({Math.round(breakdown.ivaRate * 100)}%): </span>
+                <span>IVA ({formatIvaPercent(breakdown.ivaRate)}): </span>
                 <strong className="text-[#0F2A36]">${formatAmountVE(breakdown.ivaUsd)}</strong>
               </div>
             </div>

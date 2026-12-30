@@ -1,5 +1,10 @@
 import type { Comanda, Order, OrderItem, PaymentMethod, Shift } from '../types/pos';
-import { calculateOrderBreakdown, formatAmountVE } from './currency';
+import {
+  calculateOrderBreakdown,
+  formatAmountVE,
+  formatIvaPercent,
+  resolveIvaRate,
+} from './currency';
 
 export type TicketPayload =
   | { type: 'comanda'; restaurantName: string; comanda: Comanda }
@@ -227,8 +232,9 @@ function buildTicketSections(payload: TicketPayload): TicketSections {
         timestampIso,
       } = payload;
       const activeItems = order.items.filter((item) => item.voided !== true);
-      const breakdown = calculateOrderBreakdown(activeItems, exchangeRate);
-      const ivaPct = Math.round(breakdown.ivaRate * 100);
+      const ivaRate = resolveIvaRate(order.ivaRate);
+      const breakdown = calculateOrderBreakdown(activeItems, exchangeRate, ivaRate);
+      const ivaPctLabel = formatIvaPercent(breakdown.ivaRate);
 
       const headerLines = [
         ...centerText(restaurantName.toUpperCase()),
@@ -279,7 +285,7 @@ function buildTicketSections(payload: TicketPayload): TicketSections {
       bodyLines.push(
         DIVIDER_LINE,
         formatColumns('Subtotal Productos:', `$${formatAmountVE(breakdown.subtotalUsd)}`),
-        formatColumns(`IVA (${ivaPct}%):`, `$${formatAmountVE(breakdown.ivaUsd)}`),
+        formatColumns(`IVA (${ivaPctLabel}):`, `$${formatAmountVE(breakdown.ivaUsd)}`),
         DIVIDER_LINE,
         formatColumns('TOTAL A COBRAR USD:', `$${formatAmountVE(breakdown.totalUsd)}`),
         formatColumns('TOTAL A COBRAR Bs:', `Bs ${formatAmountVE(breakdown.totalBs)}`),

@@ -17,6 +17,45 @@ const PRINT_STATUS_BADGE: Record<PrintStatus, { label: string; className: string
   failed: { label: 'Error', className: 'bg-[#B91C1C] text-white' },
 };
 
+function formatFilenameDateTime(iso?: string): string {
+  const parsed = iso ? new Date(iso) : new Date();
+  const date = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const day = pad(date.getDate());
+  const month = pad(date.getMonth() + 1);
+  const year = date.getFullYear();
+  const hours = pad(date.getHours());
+  const minutes = pad(date.getMinutes());
+  return `${day}-${month}-${year} ${hours}-${minutes}`;
+}
+
+function sanitizeFilenamePart(value: string): string {
+  return value
+    .replace(/[\\/:*?"<>|·]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function buildTicketPrintTitle(job: PrintJob): string {
+  const stamp = formatFilenameDateTime(job.createdAt);
+  const afterDot = job.title.includes('·')
+    ? sanitizeFilenamePart(job.title.split('·').slice(1).join(' '))
+    : '';
+
+  switch (job.type) {
+    case 'cierre':
+      return `Cierre de Caja ${stamp}`;
+    case 'precuenta':
+      return afterDot ? `Precuenta ${afterDot} ${stamp}` : `Precuenta ${stamp}`;
+    case 'comanda':
+      return `${sanitizeFilenamePart(job.title)} ${stamp}`;
+    case 'anulacion':
+      return afterDot ? `Anulación ${afterDot} ${stamp}` : `Anulación ${stamp}`;
+    case 'prueba':
+      return `Prueba 80mm ${stamp}`;
+  }
+}
+
 export function TicketPreviewModal({ job, onClose }: TicketPreviewModalProps) {
   const { activeTicketPreview, dismissTicketPreview } = usePos();
   const resolvedJob = job !== undefined ? job : activeTicketPreview;
@@ -101,7 +140,19 @@ export function TicketPreviewModal({ job, onClose }: TicketPreviewModalProps) {
           </button>
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={() => {
+              const prevTitle = document.title;
+              document.title = buildTicketPrintTitle(resolvedJob);
+              let restored = false;
+              const restoreTitle = () => {
+                if (restored) return;
+                restored = true;
+                document.title = prevTitle;
+              };
+              window.addEventListener('afterprint', restoreTitle, { once: true });
+              window.print();
+              window.setTimeout(restoreTitle, 1500);
+            }}
             className="min-h-12 px-4 rounded-xl bg-[#0E7490] hover:bg-[#0B5E75] text-sm font-bold text-white inline-flex items-center gap-2 cursor-pointer"
           >
             <Printer className="h-4 w-4" aria-hidden="true" />

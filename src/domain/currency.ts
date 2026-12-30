@@ -107,6 +107,18 @@ export function createPaymentEntry(params: {
 
 export const DEFAULT_IVA_RATE = 0.16;
 
+export function resolveIvaRate(rate?: number | null): number {
+  if (typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && rate <= 1) {
+    return rate;
+  }
+  return DEFAULT_IVA_RATE;
+}
+
+export function formatIvaPercent(ivaRate: number): string {
+  const pct = Math.round(resolveIvaRate(ivaRate) * 10000) / 100;
+  return `${Number.isInteger(pct) ? String(pct) : String(pct).replace('.', ',')}%`;
+}
+
 export interface OrderBreakdown {
   subtotalUsd: number;
   subtotalBs: number;

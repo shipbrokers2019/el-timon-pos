@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { X } from 'lucide-react';
-import { formatAmountVE } from '../../domain/currency';
+import { formatAmountVE, formatIvaPercent, resolveIvaRate } from '../../domain/currency';
 import type { PreFacturaSnapshot } from '../../types/pos';
 import { BrandLogo } from '../BrandLogo';
 
@@ -162,7 +162,7 @@ export function CustomerPreFacturaModal({
 
             <div className="flex items-baseline justify-between gap-2 text-sm">
               <span className="font-semibold text-[#0F2A36]/75">
-                IVA ({Math.round((preFactura.ivaRate ?? 0.16) * 100)}%)
+                IVA ({formatIvaPercent(resolveIvaRate(preFactura.ivaRate))})
               </span>
               <div className="text-right tabular-nums">
                 <span className="font-bold text-[#0F2A36]">

@@ -86,6 +86,7 @@ export interface PosContextValue {
   saveMenuItem: (item: Omit<MenuItem, 'id'> & { id?: string }) => Promise<MenuItem>;
   toggleMenuOutOfStock: (menuItemId: string, outOfStock?: boolean) => Promise<MenuItem>;
   updateExchangeRate: (rate: number, source?: string) => Promise<void>;
+  updateIvaRate: (ivaRate: number) => Promise<void>;
   saveUser: (user: Omit<UserProfile, 'id'> & { id?: string }) => Promise<UserProfile>;
   deleteUser: (userId: string) => Promise<void>;
   savePrinterConfig: (printer: PrinterConfig) => Promise<void>;
@@ -663,6 +664,7 @@ export function PosProvider({
     toggleMenuOutOfStock: (menuItemId, outOfStock) =>
       repo.toggleMenuOutOfStock(menuItemId, outOfStock),
     updateExchangeRate: (rate, source) => repo.updateExchangeRate(rate, source),
+    updateIvaRate: (ivaRate) => repo.updateIvaRate(ivaRate),
     saveUser: (user) => repo.saveUser(user),
     deleteUser: async (userId) => {
       if (currentUser?.id === userId) {

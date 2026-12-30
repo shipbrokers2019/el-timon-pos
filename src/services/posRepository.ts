@@ -2,6 +2,7 @@ import {
   calculateOrderBreakdown,
   calculatePaymentSummary,
   getOrdersForActiveShift,
+  resolveIvaRate,
   roundMoney,
   summarizePaymentsByMethod,
 } from '../domain/currency';
@@ -97,6 +98,7 @@ export interface PosRepository {
   saveMenuItem(item: Omit<MenuItem, 'id'> & { id?: string }): Promise<MenuItem>;
   toggleMenuOutOfStock(menuItemId: string, outOfStock?: boolean): Promise<MenuItem>;
   updateExchangeRate(rate: number, source?: string): Promise<void>;
+  updateIvaRate(ivaRate: number): Promise<void>;
   saveUser(user: Omit<UserProfile, 'id'> & { id?: string }): Promise<UserProfile>;
   deleteUser(userId: string): Promise<void>;
   savePrinterConfig(printer: PrinterConfig): Promise<void>;
@@ -438,9 +440,11 @@ export class LocalPosRepository implements PosRepository {
     });
 
     const updatedOrderItems = [...order.items, ...newOrderItems];
+    const activeIvaRate = resolveIvaRate(this.state.settings.ivaRate);
     const breakdown = calculateOrderBreakdown(
       updatedOrderItems,
       this.state.settings.exchangeRate,
+      activeIvaRate,
     );
 
     const normalizedFiscal =
@@ -448,10 +452,17 @@ export class LocalPosRepository implements PosRepository {
         ? normalizeCustomerFiscal(input.customerFiscal)
         : order.customerFiscal;
 
+    const existingWaiterRole = this.state.users.find((u) => u.id === order.waiterId)?.role;
+    const inputWaiterRole = this.state.users.find((u) => u.id === input.waiterId)?.role;
+    const shouldReplaceWaiter =
+      isNewOrder ||
+      !order.waiterId ||
+      (existingWaiterRole !== 'mesonero' && inputWaiterRole === 'mesonero');
+
     const updatedOrder: Order = {
       ...order,
-      waiterId: input.waiterId,
-      waiterName: input.waiterName,
+      waiterId: shouldReplaceWaiter ? input.waiterId : order.waiterId,
+      waiterName: shouldReplaceWaiter ? input.waiterName : order.waiterName,
       items: updatedOrderItems,
       subtotalUsd: breakdown.subtotalUsd,
       ivaRate: breakdown.ivaRate,
@@ -747,6 +758,7 @@ export class LocalPosRepository implements PosRepository {
     const breakdown = calculateOrderBreakdown(
       updatedItems,
       this.state.settings.exchangeRate,
+      resolveIvaRate(this.state.settings.ivaRate),
     );
 
     const updatedOrder: Order = {
@@ -872,7 +884,8 @@ export class LocalPosRepository implements PosRepository {
     }
 
     const rate = this.state.settings.exchangeRate;
-    const breakdown = calculateOrderBreakdown(order.items, rate);
+    const ivaRate = resolveIvaRate(this.state.settings.ivaRate);
+    const breakdown = calculateOrderBreakdown(order.items, rate, ivaRate);
     const summary = calculatePaymentSummary(breakdown.totalUsd, payments, rate);
     if (!summary.isSettled) {
       throw new Error(
@@ -1159,12 +1172,13 @@ export class LocalPosRepository implements PosRepository {
     }
 
     const nowIso = new Date().toISOString();
+    const ivaRate = resolveIvaRate(this.state.settings.ivaRate);
     // Recalculate ONLY open orders; closed orders keep their frozen snapshot
     const updatedOrders = this.state.orders.map((order) => {
       if (order.status === 'cerrada') {
         return order;
       }
-      const breakdown = calculateOrderBreakdown(order.items, rate);
+      const breakdown = calculateOrderBreakdown(order.items, rate, ivaRate);
       return {
         ...order,
         exchangeRate: rate,
@@ -1185,6 +1199,40 @@ export class LocalPosRepository implements PosRepository {
         exchangeRate: rate,
         exchangeRateUpdatedAt: nowIso,
         exchangeRateSource: source,
+      },
+    });
+  }
+
+  async updateIvaRate(ivaRate: number): Promise<void> {
+    if (!Number.isFinite(ivaRate) || ivaRate < 0 || ivaRate > 1) {
+      throw new Error('La tasa de IVA debe estar entre 0% y 100%');
+    }
+
+    const normalizedRate = Math.round(ivaRate * 10000) / 10000;
+    const exchangeRate = this.state.settings.exchangeRate;
+    // Recalculate ONLY open orders; closed orders keep their frozen historical IVA
+    const updatedOrders = this.state.orders.map((order) => {
+      if (order.status === 'cerrada') {
+        return order;
+      }
+      const breakdown = calculateOrderBreakdown(order.items, exchangeRate, normalizedRate);
+      return {
+        ...order,
+        subtotalUsd: breakdown.subtotalUsd,
+        ivaRate: breakdown.ivaRate,
+        ivaUsd: breakdown.ivaUsd,
+        ivaBs: breakdown.ivaBs,
+        totalUsd: breakdown.totalUsd,
+        totalBs: breakdown.totalBs,
+      };
+    });
+
+    this.commit({
+      ...this.state,
+      orders: updatedOrders,
+      settings: {
+        ...this.state.settings,
+        ivaRate: normalizedRate,
       },
     });
   }
@@ -1253,7 +1301,11 @@ export class LocalPosRepository implements PosRepository {
       order.status === 'cerrada'
         ? order.exchangeRate
         : this.state.settings.exchangeRate;
-    const breakdown = calculateOrderBreakdown(order.items, rate);
+    const ivaRate =
+      order.status === 'cerrada'
+        ? resolveIvaRate(order.ivaRate)
+        : resolveIvaRate(this.state.settings.ivaRate);
+    const breakdown = calculateOrderBreakdown(order.items, rate, ivaRate);
     const activeItems = order.items
       .filter((item) => !item.voided)
       .map((item) => ({
@@ -1303,7 +1355,7 @@ export class LocalPosRepository implements PosRepository {
         restaurantRif: printer.restaurantRif,
         restaurantAddress: printer.restaurantAddress,
         restaurantPhone: printer.restaurantPhone,
-        order,
+        order: { ...order, ivaRate },
         exchangeRate: rate,
         timestampIso: nowIso,
       },

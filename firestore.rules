@@ -182,7 +182,7 @@ rules_version = '2';
 //   - updatedAt: timestamp | ISO-8601 string (optional)
 //
 // Document: /settings/public  [Read: all active stations; Write: caja_admin ONLY]
-// Fields (non-sensitive LAN print metadata & public BCV rate for menu Bs conversion):
+// Fields (non-sensitive LAN print metadata, public BCV rate & configurable IVA rate):
 //   - restaurantName: string (required, 1..100 chars)
 //   - printer: map (required: ip, port; optional: restaurantName, restaurantRif, restaurantAddress,
 //                   restaurantPhone, autoPrintFromKitchen, lanFallbackEnabled, paperWidthMm,
@@ -190,6 +190,7 @@ rules_version = '2';
 //   - exchangeRate: number (optional, > 0..1000000)
 //   - exchangeRateUpdatedAt: timestamp | ISO-8601 string (optional)
 //   - exchangeRateSource: string (optional, 0..100 chars)
+//   - ivaRate: number (optional, 0..1)
 //   - updatedAt: timestamp | ISO-8601 string (optional)
 //
 // Collection: /settings/{docId} (docId != 'public')  [STRICTLY caja_admin ONLY]
@@ -198,6 +199,7 @@ rules_version = '2';
 //   - exchangeRate: number (optional, > 0..1000000)
 //   - exchangeRateUpdatedAt: timestamp | ISO-8601 string (optional)
 //   - exchangeRateSource: string (optional, 0..100 chars)
+//   - ivaRate: number (optional, 0..1)
 //   - printer: map (optional, same validated structure as public printer)
 //   - defaultCurrency: string (optional, enum: 'USD' | 'VES')
 //   - updatedAt: timestamp | ISO-8601 string (optional)
@@ -649,7 +651,7 @@ service cloud.firestore {
       let coreOk = hasOnlyAllowedFields(data, [
           'restaurantName', 'printer',
           'exchangeRate', 'exchangeRateUpdatedAt', 'exchangeRateSource',
-          'updatedAt'
+          'ivaRate', 'updatedAt'
         ]) &&
         hasRequiredFields(data, ['restaurantName', 'printer']) &&
         isValidString(data.restaurantName, 1, 100) &&
@@ -658,6 +660,7 @@ service cloud.firestore {
       let metaOk = (!('exchangeRate' in data) || (data.exchangeRate is number && data.exchangeRate > 0 && data.exchangeRate <= 1000000)) &&
         isOptionalTimestampOrIso(data, 'exchangeRateUpdatedAt') &&
         isOptionalString(data, 'exchangeRateSource', 0, 100) &&
+        isOptionalNumberRange(data, 'ivaRate', 0, 1) &&
         isOptionalTimestampOrIso(data, 'updatedAt');
 
       return coreOk && metaOk;
@@ -666,7 +669,7 @@ service cloud.firestore {
     function isValidAdminSettings(data) {
       let coreOk = hasOnlyAllowedFields(data, [
           'restaurantName', 'exchangeRate', 'exchangeRateUpdatedAt', 'exchangeRateSource',
-          'printer', 'defaultCurrency', 'updatedAt', 'updatedBy'
+          'ivaRate', 'printer', 'defaultCurrency', 'updatedAt', 'updatedBy'
         ]) &&
         isOptionalString(data, 'restaurantName', 1, 100) &&
         (!('exchangeRate' in data) || (data.exchangeRate is number && data.exchangeRate > 0 && data.exchangeRate <= 1000000)) &&
@@ -674,6 +677,7 @@ service cloud.firestore {
 
       let metaOk = isOptionalTimestampOrIso(data, 'exchangeRateUpdatedAt') &&
         isOptionalString(data, 'exchangeRateSource', 0, 100) &&
+        isOptionalNumberRange(data, 'ivaRate', 0, 1) &&
         (!('defaultCurrency' in data) || (data.defaultCurrency is string && data.defaultCurrency in ['USD', 'VES'])) &&
         isOptionalTimestampOrIso(data, 'updatedAt') &&
         isOptionalString(data, 'updatedBy', 1, 128);

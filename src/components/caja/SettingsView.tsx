@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   DollarSign,
   Pencil,
+  Percent,
   Plus,
   Printer,
   RefreshCw,
@@ -14,6 +15,7 @@ import {
   UtensilsCrossed,
   X,
 } from 'lucide-react';
+import { formatIvaPercent, resolveIvaRate } from '../../domain/currency';
 import { usePos } from '../../store/PosProvider';
 import type { MenuCategory, MenuItem, Role, UserProfile } from '../../types/pos';
 
@@ -48,6 +50,7 @@ export function SettingsView() {
     bcvSyncError,
     syncBcvRate,
     updateExchangeRate,
+    updateIvaRate,
     saveMenuItem,
     saveUser,
     deleteUser,
@@ -63,6 +66,15 @@ export function SettingsView() {
   useEffect(() => {
     setRateInput(String(state.settings.exchangeRate));
   }, [state.settings.exchangeRate]);
+
+  // IVA rate form (displayed & edited in percentage, e.g. 16 for 16%)
+  const activeIvaRate = resolveIvaRate(state.settings.ivaRate);
+  const [ivaPercentInput, setIvaPercentInput] = useState<string>(() =>
+    String(Math.round(activeIvaRate * 10000) / 100),
+  );
+  useEffect(() => {
+    setIvaPercentInput(String(Math.round(activeIvaRate * 10000) / 100));
+  }, [activeIvaRate]);
 
   // Menu inline edits (price drafts)
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
@@ -146,6 +158,27 @@ export function SettingsView() {
       setFeedbackMessage(
         `Tasa sincronizada desde ${result.source}: 1 USD = ${result.rate.toFixed(2)} Bs.`,
       );
+    }
+  };
+
+  const handleSaveIvaRate = async (overridePct?: number) => {
+    setErrorMessage(null);
+    setFeedbackMessage(null);
+    const parsedPct =
+      overridePct !== undefined ? overridePct : Number(ivaPercentInput.replace(',', '.'));
+    if (!Number.isFinite(parsedPct) || parsedPct < 0 || parsedPct > 100) {
+      setErrorMessage('Ingresa un porcentaje de IVA válido entre 0% y 100%.');
+      return;
+    }
+    try {
+      const decimalRate = Math.round(parsedPct * 100) / 10000;
+      await updateIvaRate(decimalRate);
+      setIvaPercentInput(String(Math.round(decimalRate * 10000) / 100));
+      setFeedbackMessage(
+        `IVA actualizado a ${formatIvaPercent(decimalRate)}. Se aplica a las cuentas abiertas y futuras; las cerradas conservan su IVA histórico.`,
+      );
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Error al actualizar el IVA.');
     }
   };
 
@@ -462,6 +495,55 @@ export function SettingsView() {
 
           <p className="text-xs font-medium text-[#0F2A36]/70 tabular-nums">
             Última actualización: {formatTimestamp(state.settings.exchangeRateUpdatedAt)}. La app consulta automáticamente la tasa oficial del BCV al iniciar y cada 30 minutos; si estás sin internet, conserva la última tasa guardada. Cambiar la tasa actualiza únicamente las cuentas abiertas; las cuentas cerradas mantienen su tasa histórica.
+          </p>
+        </div>
+      </section>
+
+      {/* 1b. Impuesto IVA (%) */}
+      <section className="bg-white border border-[#E5DFD3] rounded-2xl overflow-hidden">
+        <div className="px-5 py-3.5 bg-[#F2EDE4] border-b border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Percent className="h-4 w-4 text-[#0E7490]" aria-hidden="true" />
+            <h2 className="text-base font-extrabold text-[#0F2A36]">Tasa de IVA (%)</h2>
+          </div>
+          <span className="px-2.5 py-0.5 rounded-full bg-[#0E7490]/12 text-[#0E7490] text-xs font-bold tabular-nums">
+            Actual: {formatIvaPercent(activeIvaRate)}
+          </span>
+        </div>
+
+        <div className="p-5 space-y-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="w-full sm:w-48">
+              <label
+                htmlFor="iva-rate-input"
+                className="block text-xs font-bold text-[#0F2A36] mb-1"
+              >
+                Porcentaje de IVA (%)
+              </label>
+              <input
+                id="iva-rate-input"
+                type="number"
+                step="0.5"
+                min="0"
+                max="100"
+                value={ivaPercentInput}
+                onChange={(e) => setIvaPercentInput(e.target.value)}
+                className="w-full min-h-12 px-3.5 rounded-xl border border-[#E5DFD3] bg-[#FAF8F4] text-base font-extrabold text-[#0F2A36] tabular-nums focus:outline-2 focus:outline-[#0E7490]"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleSaveIvaRate()}
+              className="min-h-12 px-5 rounded-xl bg-[#0E7490] hover:bg-[#0B5E75] text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+            >
+              <Save className="h-4 w-4" aria-hidden="true" />
+              <span>Guardar IVA</span>
+            </button>
+          </div>
+
+          <p className="text-xs font-medium text-[#0F2A36]/70">
+            Modifica el IVA si cambia la alícuota fiscal (por ejemplo 15%, 16% u 8%, o 0% si es exento). Se aplica automáticamente a las cuentas abiertas, pre-facturas y próximas ventas; las cuentas ya cerradas conservan el IVA con el que fueron cobradas.
           </p>
         </div>
       </section>

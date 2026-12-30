@@ -780,6 +780,7 @@ export class FirebasePosRepository implements PosRepository {
             exchangeRate: number;
             exchangeRateUpdatedAt: string;
             exchangeRateSource: string;
+            ivaRate: number;
           }>;
           const current = this.local.getState();
           this.local.replaceState({
@@ -794,6 +795,9 @@ export class FirebasePosRepository implements PosRepository {
                 : {}),
               ...(data.exchangeRateSource !== undefined
                 ? { exchangeRateSource: data.exchangeRateSource }
+                : {}),
+              ...(typeof data.ivaRate === 'number' && data.ivaRate >= 0 && data.ivaRate <= 1
+                ? { ivaRate: data.ivaRate }
                 : {}),
               printer: {
                 ...current.settings.printer,
@@ -1501,6 +1505,40 @@ export class FirebasePosRepository implements PosRepository {
         exchangeRate: state.settings.exchangeRate,
         exchangeRateUpdatedAt: state.settings.exchangeRateUpdatedAt,
         exchangeRateSource: state.settings.exchangeRateSource,
+        ivaRate: state.settings.ivaRate,
+        updatedAt: new Date().toISOString(),
+      }),
+      { merge: true },
+    );
+    for (const order of state.orders) {
+      if (order.status === 'abierta') {
+        batch.set(doc(this.db, 'orders', order.id), stripUndefined(order), {
+          merge: true,
+        });
+      }
+    }
+    this.commitNonBlocking(batch.commit());
+  }
+
+  async updateIvaRate(ivaRate: number): Promise<void> {
+    await this.local.updateIvaRate(ivaRate);
+    if (!this.isAdminWriter()) {
+      return;
+    }
+    const state = this.local.getState();
+    const batch = writeBatch(this.db);
+    batch.set(doc(this.db, 'settings', 'app'), stripUndefined(state.settings), {
+      merge: true,
+    });
+    batch.set(
+      doc(this.db, 'settings', 'public'),
+      stripUndefined({
+        restaurantName: state.settings.printer.restaurantName,
+        printer: state.settings.printer,
+        exchangeRate: state.settings.exchangeRate,
+        exchangeRateUpdatedAt: state.settings.exchangeRateUpdatedAt,
+        exchangeRateSource: state.settings.exchangeRateSource,
+        ivaRate: state.settings.ivaRate,
         updatedAt: new Date().toISOString(),
       }),
       { merge: true },

@@ -238,6 +238,7 @@ export interface AppSettings {
   exchangeRate: number;
   exchangeRateUpdatedAt: string;
   exchangeRateSource?: string;
+  ivaRate?: number;
   printer: PrinterConfig;
 }
 

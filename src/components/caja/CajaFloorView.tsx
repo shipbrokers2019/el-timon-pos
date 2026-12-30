@@ -19,6 +19,8 @@ import {
   calculateOrderBreakdown,
   calculateOrderTotalUsd,
   formatAmountVE,
+  formatIvaPercent,
+  resolveIvaRate,
   usdToBs,
 } from '../../domain/currency';
 import { usePos } from '../../store/PosProvider';
@@ -110,6 +112,7 @@ export function CajaFloorView() {
   }, []);
 
   const rate = state.settings.exchangeRate;
+  const ivaRate = resolveIvaRate(state.settings.ivaRate);
 
   const userNameById = useMemo(
     () => new Map(state.users.map((u) => [u.id, u.name])),
@@ -329,7 +332,7 @@ export function CajaFloorView() {
 
   const renderLocationCard = (loc: Location) => {
     const order = loc.status !== 'libre' ? openOrderByLocationId.get(loc.id) : undefined;
-    const totalUsd = order ? calculateOrderTotalUsd(order.items) : 0;
+    const totalUsd = order ? calculateOrderTotalUsd(order.items, ivaRate) : 0;
     const totalBs = order ? usdToBs(totalUsd, rate) : 0;
     const elapsedMin = order ? getElapsedMinutes(order.openedAt, nowMs) : null;
     const badge = STATUS_BADGE[loc.status];
@@ -626,9 +629,9 @@ export function CajaFloorView() {
 
               {selectedOrder ? (
                 <>
-                  {/* Running Totals with 16% IVA Breakdown */}
+                  {/* Running Totals with IVA Breakdown */}
                   {(() => {
-                    const bd = calculateOrderBreakdown(selectedOrder.items, rate);
+                    const bd = calculateOrderBreakdown(selectedOrder.items, rate, ivaRate);
                     return (
                       <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] space-y-2">
                         <div className="flex items-center justify-between text-xs font-semibold text-[#0F2A36]/75 tabular-nums">
@@ -639,7 +642,7 @@ export function CajaFloorView() {
                           <span>${formatAmountVE(bd.subtotalUsd)}</span>
                         </div>
                         <div className="flex items-center justify-between text-xs font-semibold text-[#0F2A36]/75 tabular-nums">
-                          <span>IVA ({Math.round(bd.ivaRate * 100)}%)</span>
+                          <span>IVA ({formatIvaPercent(bd.ivaRate)})</span>
                           <span>${formatAmountVE(bd.ivaUsd)}</span>
                         </div>
                         <div className="pt-2 border-t border-[#E5DFD3] flex items-center justify-between gap-3">
