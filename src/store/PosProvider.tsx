@@ -24,6 +24,7 @@ import type {
   Ingredient,
   MenuItem,
   Order,
+  PaymentCurrency,
   PaymentEntry,
   PosState,
   PrintJob,
@@ -71,9 +72,24 @@ export interface PosContextValue {
     orderId: string,
     customerFiscal: CustomerFiscalInfo | null,
   ) => Promise<Order>;
+  updateOrderAdjustments: (
+    orderId: string,
+    adjustments: { discountUsd?: number; discountReason?: string; tipUsd?: number },
+  ) => Promise<Order>;
+  moveOrderToLocation: (fromLocationId: string, toLocationId: string) => Promise<Order>;
+  mergeOrders: (sourceLocationId: string, targetLocationId: string) => Promise<Order>;
   settleOrder: (orderId: string, payments: PaymentEntry[]) => Promise<Order>;
   openShift: () => Promise<Shift>;
-  closeShift: (notes?: string) => Promise<CloseShiftResult>;
+  updateShiftOpeningCash: (openingCashUsd: number, openingCashBs: number) => Promise<Shift>;
+  addShiftExpense: (input: {
+    description: string;
+    currency: PaymentCurrency;
+    amountNative: number;
+  }) => Promise<Shift>;
+  closeShift: (
+    notes?: string,
+    countedCash?: { countedCashUsd?: number; countedCashBs?: number },
+  ) => Promise<CloseShiftResult>;
   adjustIngredientStock: (
     ingredientId: string,
     delta: number,
@@ -84,6 +100,7 @@ export interface PosContextValue {
     ingredient: Omit<Ingredient, 'id'> & { id?: string },
   ) => Promise<Ingredient>;
   saveMenuItem: (item: Omit<MenuItem, 'id'> & { id?: string }) => Promise<MenuItem>;
+  deleteMenuItem: (menuItemId: string) => Promise<void>;
   toggleMenuOutOfStock: (menuItemId: string, outOfStock?: boolean) => Promise<MenuItem>;
   updateExchangeRate: (rate: number, source?: string) => Promise<void>;
   updateIvaRate: (ivaRate: number) => Promise<void>;
@@ -536,9 +553,12 @@ export function PosProvider({
   );
 
   const closeShift = useCallback(
-    async (notes?: string): Promise<CloseShiftResult> => {
+    async (
+      notes?: string,
+      countedCash?: { countedCashUsd?: number; countedCashBs?: number },
+    ): Promise<CloseShiftResult> => {
       const user = requireUser();
-      const res = await repo.closeShift(user.id, notes);
+      const res = await repo.closeShift(user.id, notes, countedCash);
       const latest = repo.getState();
       await printCoordinator.printJob({
         job: res.printJob,
@@ -648,8 +668,18 @@ export function PosProvider({
     voidOrderItem,
     updateOrderCustomerFiscal: (orderId, customerFiscal) =>
       repo.updateOrderCustomerFiscal(orderId, customerFiscal),
+    updateOrderAdjustments: (orderId, adjustments) =>
+      repo.updateOrderAdjustments(orderId, adjustments),
+    moveOrderToLocation: (fromLocationId, toLocationId) =>
+      repo.moveOrderToLocation(fromLocationId, toLocationId),
+    mergeOrders: (sourceLocationId, targetLocationId) =>
+      repo.mergeOrders(sourceLocationId, targetLocationId),
     settleOrder: (orderId, payments) => repo.settleOrder(orderId, payments),
     openShift: () => repo.openShift(requireUser().id),
+    updateShiftOpeningCash: (openingCashUsd, openingCashBs) =>
+      repo.updateShiftOpeningCash(openingCashUsd, openingCashBs),
+    addShiftExpense: (input) =>
+      repo.addShiftExpense({ ...input, createdBy: requireUser().name }),
     closeShift,
     adjustIngredientStock: (ingredientId, delta, type, reason) =>
       repo.adjustIngredientStock(
@@ -661,6 +691,7 @@ export function PosProvider({
       ),
     saveIngredient: (ingredient) => repo.saveIngredient(ingredient),
     saveMenuItem: (item) => repo.saveMenuItem(item),
+    deleteMenuItem: (menuItemId) => repo.deleteMenuItem(menuItemId),
     toggleMenuOutOfStock: (menuItemId, outOfStock) =>
       repo.toggleMenuOutOfStock(menuItemId, outOfStock),
     updateExchangeRate: (rate, source) => repo.updateExchangeRate(rate, source),

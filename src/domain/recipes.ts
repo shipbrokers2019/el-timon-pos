@@ -54,6 +54,44 @@ export function convertUnitQuantity(amount: number, from: Unit, to: Unit): numbe
 }
 
 /**
+ * Calculates the estimated ingredient cost (USD) and gross profit margin (%) for a menu item
+ * based on its 1-level recipe and each ingredient's `unitCostUsd`.
+ */
+export function calculateMenuItemMargin(
+  item: MenuItem,
+  ingredients: Ingredient[],
+): { costUsd: number; marginUsd: number; marginPct: number | null; hasCompleteCosts: boolean } {
+  if (item.recipe.length === 0) {
+    return { costUsd: 0, marginUsd: item.priceUsd, marginPct: null, hasCompleteCosts: false };
+  }
+
+  const ingredientById = new Map(ingredients.map((i) => [i.id, i]));
+  let totalCost = 0;
+  let hasCompleteCosts = true;
+
+  for (const line of item.recipe) {
+    const ing = ingredientById.get(line.ingredientId);
+    if (!ing || typeof ing.unitCostUsd !== 'number' || !Number.isFinite(ing.unitCostUsd)) {
+      hasCompleteCosts = false;
+      continue;
+    }
+    try {
+      const qtyInIngUnit = convertUnitQuantity(line.quantity, line.unit, ing.unit);
+      totalCost += qtyInIngUnit * ing.unitCostUsd;
+    } catch {
+      hasCompleteCosts = false;
+    }
+  }
+
+  const costUsd = Math.round((totalCost + 1e-9) * 100) / 100;
+  const marginUsd = Math.round((item.priceUsd - costUsd + 1e-9) * 100) / 100;
+  const marginPct =
+    item.priceUsd > 0 ? Math.round(((item.priceUsd - costUsd) / item.priceUsd) * 100) : null;
+
+  return { costUsd, marginUsd, marginPct, hasCompleteCosts };
+}
+
+/**
  * Applies 1-level recipe ingredient deductions for a comanda idempotently.
  * Ignores void alert comandas and voided order items, and permits negative stock during rush service.
  */

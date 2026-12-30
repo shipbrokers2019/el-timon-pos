@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowRightLeft,
   BellRing,
   CheckCircle2,
   Minus,
   Plus,
   ReceiptText,
+  Search,
   Send,
   WifiOff,
   X,
@@ -63,11 +65,15 @@ export function OrderComposer({ location, onClose }: OrderComposerProps) {
     isOnline,
     submitComanda,
     updateOrderCustomerFiscal,
+    moveOrderToLocation,
     requestCheck,
     acknowledgeKitchenReady,
   } = usePos();
 
   const [selectedCategory, setSelectedCategory] = useState<'Todos' | MenuCategory>('Todos');
+  const [menuSearch, setMenuSearch] = useState('');
+  const [showMoveMenu, setShowMoveMenu] = useState(false);
+  const [moveTargetId, setMoveTargetId] = useState('');
   const [cart, setCart] = useState<CartItemDraft[]>([]);
   const [draftCustomerFiscal, setDraftCustomerFiscal] = useState<CustomerFiscalInfo | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -116,13 +122,39 @@ export function OrderComposer({ location, onClose }: OrderComposerProps) {
     });
   }, [activeOrder, location.status, state.comandas]);
 
-  const filteredMenu = useMemo(
+  const freeLocations = useMemo(
     () =>
-      selectedCategory === 'Todos'
-        ? state.menu
-        : state.menu.filter((item) => item.category === selectedCategory),
-    [selectedCategory, state.menu],
+      state.locations.filter((loc) => loc.status === 'libre' && loc.id !== location.id),
+    [location.id, state.locations],
   );
+
+  const filteredMenu = useMemo(() => {
+    const query = menuSearch.trim().toLowerCase();
+    return state.menu.filter((item) => {
+      if (selectedCategory !== 'Todos' && item.category !== selectedCategory) {
+        return false;
+      }
+      if (query && !item.name.toLowerCase().includes(query)) {
+        return false;
+      }
+      return true;
+    });
+  }, [menuSearch, selectedCategory, state.menu]);
+
+  const handleMoveLocation = async () => {
+    if (!moveTargetId) return;
+    setErrorMessage(null);
+    try {
+      await moveOrderToLocation(location.id, moveTargetId);
+      setShowMoveMenu(false);
+      setMoveTargetId('');
+      onClose();
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'No se pudo cambiar la mesa o toldo.',
+      );
+    }
+  };
 
   const handleAddMenuItem = (menuItemId: string, name: string) => {
     setErrorMessage(null);
@@ -308,6 +340,61 @@ export function OrderComposer({ location, onClose }: OrderComposerProps) {
               : undefined
           }
         />
+
+        {/* Move table/toldo (only when order is open) */}
+        {activeOrder && freeLocations.length > 0 && (
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => setShowMoveMenu((prev) => !prev)}
+              className="min-h-10 px-3 rounded-xl border border-[#0F2A36]/15 bg-[#FAF8F4] hover:bg-white text-xs font-bold text-[#0F2A36] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <ArrowRightLeft className="h-3.5 w-3.5 text-[#0E7490]" aria-hidden="true" />
+              <span>{showMoveMenu ? 'Cancelar cambio' : 'Cambiar de mesa / toldo'}</span>
+            </button>
+            {showMoveMenu && (
+              <div className="p-3 rounded-xl bg-white border border-[#0F2A36]/15 flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Mover a ubicación libre"
+                  value={moveTargetId}
+                  onChange={(e) => setMoveTargetId(e.target.value)}
+                  className="flex-1 min-w-36 min-h-10 px-3 rounded-lg border border-[#E5DFD3] bg-[#FAF8F4] text-xs font-bold text-[#0F2A36]"
+                >
+                  <option value="">Elegir destino libre...</option>
+                  {freeLocations.map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {loc.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!moveTargetId}
+                  onClick={() => void handleMoveLocation()}
+                  className="min-h-10 px-3.5 rounded-lg bg-[#0E7490] hover:bg-[#0B5E75] disabled:opacity-45 text-white text-xs font-bold cursor-pointer"
+                >
+                  Mover aquí
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Quick dish search */}
+        <div className="relative">
+          <Search
+            className="h-4 w-4 text-[#0F2A36]/50 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={menuSearch}
+            onChange={(e) => setMenuSearch(e.target.value)}
+            placeholder="Buscar plato o bebida..."
+            aria-label="Buscar plato o bebida"
+            className="w-full min-h-11 pl-9 pr-3 rounded-xl border border-[#0F2A36]/15 bg-[#FAF8F4] text-xs font-semibold text-[#0F2A36] focus:outline-2 focus:outline-[#0E7490]"
+          />
+        </div>
 
         {/* Category tabs */}
         <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Categorías del menú">

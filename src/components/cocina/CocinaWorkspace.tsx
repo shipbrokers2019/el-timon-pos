@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -8,8 +8,15 @@ import {
   History,
   Printer,
   RefreshCw,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { formatTicketText } from '../../domain/escpos';
+import {
+  isSoundMuted,
+  playKitchenNewOrderChime,
+  setSoundMuted,
+} from '../../services/soundService';
 import { usePos } from '../../store/PosProvider';
 import type { Comanda, PrintJob, PrintStatus } from '../../types/pos';
 import { getElapsedMinutes } from '../timeUtils';
@@ -43,6 +50,8 @@ export function CocinaWorkspace() {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [syncError, setSyncError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
+  const seenComandaIdsRef = useRef<Set<string> | null>(null);
 
   const handleManualRefresh = async () => {
     setIsRefreshing(true);
@@ -87,6 +96,35 @@ export function CocinaWorkspace() {
         }),
     [state.comandas],
   );
+
+  // Sound chime whenever a new active comanda enters the kitchen queue
+  useEffect(() => {
+    const activeIds = new Set(activeComandas.map((c) => c.id));
+    if (seenComandaIdsRef.current === null) {
+      seenComandaIdsRef.current = activeIds;
+      return;
+    }
+    let hasNew = false;
+    for (const id of activeIds) {
+      if (!seenComandaIdsRef.current.has(id)) {
+        hasNew = true;
+        break;
+      }
+    }
+    seenComandaIdsRef.current = activeIds;
+    if (hasNew && !muted) {
+      playKitchenNewOrderChime();
+    }
+  }, [activeComandas, muted]);
+
+  const handleToggleMute = () => {
+    const next = !muted;
+    setMuted(next);
+    setSoundMuted(next);
+    if (!next) {
+      playKitchenNewOrderChime();
+    }
+  };
 
   const recentHistory = useMemo(
     () =>
@@ -174,6 +212,25 @@ export function CocinaWorkspace() {
           </div>
 
           <div className="inline-flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              aria-pressed={!muted}
+              title={muted ? 'Activar alerta sonora' : 'Silenciar alerta sonora'}
+              className={`min-h-12 px-3.5 rounded-xl border text-sm font-bold inline-flex items-center gap-2 transition-colors cursor-pointer ${
+                muted
+                  ? 'border-white/15 bg-[#1F2937] text-slate-400 hover:bg-[#374151]'
+                  : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+              }`}
+            >
+              {muted ? (
+                <VolumeX className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Volume2 className="h-4 w-4" aria-hidden="true" />
+              )}
+              <span>{muted ? 'Silenciado' : 'Sonido'}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => void handleManualRefresh()}

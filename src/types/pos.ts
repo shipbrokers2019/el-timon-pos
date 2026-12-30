@@ -117,6 +117,26 @@ export interface CustomerFiscalInfo {
   address?: string;
 }
 
+export interface CustomerDirectoryEntry {
+  id: string;
+  docId: string;
+  name: string;
+  phone?: string;
+  address?: string;
+  updatedAt: string;
+}
+
+export interface ShiftExpense {
+  id: string;
+  description: string;
+  currency: PaymentCurrency;
+  amountNative: number;
+  amountUsd: number;
+  amountBs: number;
+  createdAt: string;
+  createdBy: string;
+}
+
 export interface PreFacturaSnapshot {
   id: string;
   orderId: string;
@@ -156,6 +176,9 @@ export interface Order {
   status: 'abierta' | 'cerrada';
   items: OrderItem[];
   subtotalUsd?: number;
+  discountUsd?: number;
+  discountReason?: string;
+  tipUsd?: number;
   ivaRate?: number;
   ivaUsd?: number;
   ivaBs?: number;
@@ -196,6 +219,11 @@ export interface Shift {
   closedAt?: string;
   closedBy?: string;
   exchangeRateAtClose?: number;
+  openingCashUsd?: number;
+  openingCashBs?: number;
+  countedCashUsd?: number;
+  countedCashBs?: number;
+  expenses?: ShiftExpense[];
   status: 'abierto' | 'cerrado';
   notes?: string;
   totalSalesUsd: number;
@@ -252,6 +280,7 @@ export interface PosState {
   movements: InventoryMovement[];
   shifts: Shift[];
   users: UserProfile[];
+  customers?: CustomerDirectoryEntry[];
   settings: AppSettings;
   printJobs: PrintJob[];
   nextComandaSeq: number;

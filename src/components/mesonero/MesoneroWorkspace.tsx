@@ -1,5 +1,19 @@
-import { useEffect, useMemo, useState } from 'react';
-import { BellRing, Clock, ReceiptText, Umbrella, UtensilsCrossed, WifiOff } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BellRing,
+  Clock,
+  ReceiptText,
+  Umbrella,
+  UtensilsCrossed,
+  Volume2,
+  VolumeX,
+  WifiOff,
+} from 'lucide-react';
+import {
+  isSoundMuted,
+  playOrderReadyChime,
+  setSoundMuted,
+} from '../../services/soundService';
 import { usePos } from '../../store/PosProvider';
 import type { Location, Zone } from '../../types/pos';
 import {
@@ -29,6 +43,8 @@ export function MesoneroWorkspace() {
   const [activeZone, setActiveZone] = useState<Zone>('mesas');
   const [selectedLocationId, setSelectedLocationId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [muted, setMuted] = useState<boolean>(() => isSoundMuted());
+  const seenReadyIdsRef = useRef<Set<string> | null>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 30000);
@@ -90,6 +106,35 @@ export function MesoneroWorkspace() {
       state.locations.filter((loc) => isLocationKitchenReady(loc, state.comandas)),
     [state.comandas, state.locations],
   );
+
+  // Sound alert when a table/toldo newly becomes kitchen-ready
+  useEffect(() => {
+    const readyIds = new Set(readyLocations.map((loc) => loc.id));
+    if (seenReadyIdsRef.current === null) {
+      seenReadyIdsRef.current = readyIds;
+      return;
+    }
+    let hasNew = false;
+    for (const id of readyIds) {
+      if (!seenReadyIdsRef.current.has(id)) {
+        hasNew = true;
+        break;
+      }
+    }
+    seenReadyIdsRef.current = readyIds;
+    if (hasNew && !muted) {
+      playOrderReadyChime();
+    }
+  }, [muted, readyLocations]);
+
+  const handleToggleMute = () => {
+    const next = !muted;
+    setMuted(next);
+    setSoundMuted(next);
+    if (!next) {
+      playOrderReadyChime();
+    }
+  };
 
   const selectedLocation = useMemo(
     () => state.locations.find((loc) => loc.id === selectedLocationId) ?? null,
@@ -174,6 +219,25 @@ export function MesoneroWorkspace() {
               <span className="tabular-nums">Toldos Playa ({toldos.length})</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={handleToggleMute}
+            aria-pressed={!muted}
+            title={muted ? 'Activar sonido de cocina lista' : 'Silenciar alertas sonoras'}
+            className={`min-h-11 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+              muted
+                ? 'bg-[#F2EDE4] border-[#0F2A36]/15 text-[#0F2A36]/60'
+                : 'bg-white border-[#047857]/35 text-[#047857]'
+            }`}
+          >
+            {muted ? (
+              <VolumeX className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Volume2 className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span>{muted ? 'Silencio' : 'Sonido'}</span>
+          </button>
         </div>
 
         {/* Location grid + OrderComposer split layout */}

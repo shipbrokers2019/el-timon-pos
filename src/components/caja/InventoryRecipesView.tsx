@@ -11,6 +11,8 @@ import {
   Save,
   Trash2,
 } from 'lucide-react';
+import { formatAmountVE } from '../../domain/currency';
+import { calculateMenuItemMargin } from '../../domain/recipes';
 import { usePos } from '../../store/PosProvider';
 import type {
   Ingredient,
@@ -822,6 +824,14 @@ export function InventoryRecipesView() {
           <ul className="divide-y divide-[#E5DFD3]">
             {state.menu.map((item) => {
               const isEditing = editingMenuItemId === item.id;
+              const marginInfo = calculateMenuItemMargin(item, state.ingredients);
+              const pct = marginInfo.marginPct ?? 0;
+              const marginBadgeClass =
+                pct >= 50
+                  ? 'bg-[#047857]/12 text-[#047857] border-[#047857]/30'
+                  : pct >= 25
+                    ? 'bg-[#B45309]/12 text-[#92400E] border-[#B45309]/35'
+                    : 'bg-[#B91C1C]/12 text-[#B91C1C] border-[#B91C1C]/30';
 
               return (
                 <li key={item.id} className="p-4 space-y-3">
@@ -833,8 +843,20 @@ export function InventoryRecipesView() {
                           {item.category}
                         </span>
                         <span className="text-sm font-extrabold text-[#0E7490] tabular-nums">
-                          ${item.priceUsd.toFixed(2)}
+                          ${formatAmountVE(item.priceUsd)}
                         </span>
+                        {item.recipe.length > 0 && marginInfo.costUsd > 0 && marginInfo.marginPct !== null && (
+                          <>
+                            <span className="text-xs font-semibold text-[#0F2A36]/70 tabular-nums">
+                              Costo: ${formatAmountVE(marginInfo.costUsd)}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full border text-[11px] font-bold tabular-nums ${marginBadgeClass}`}
+                            >
+                              Margen: {marginInfo.marginPct.toFixed(0)}% (+${formatAmountVE(marginInfo.marginUsd)})
+                            </span>
+                          </>
+                        )}
                       </div>
                       <p className="mt-1 text-xs font-medium text-[#0F2A36]/70 tabular-nums">
                         {item.recipe.length === 0

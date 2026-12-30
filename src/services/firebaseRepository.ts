@@ -21,12 +21,14 @@ import {
 } from 'firebase/firestore';
 import type {
   ComandaStatus,
+  CustomerDirectoryEntry,
   CustomerFiscalInfo,
   Ingredient,
   InventoryMovement,
   Location,
   MenuItem,
   Order,
+  PaymentCurrency,
   PaymentEntry,
   PosState,
   PrintJob,
@@ -39,6 +41,7 @@ import type {
 } from '../types/pos';
 import { reconcileOrdersInventoryDeductions } from '../domain/recipes';
 import {
+  buildCustomerDirectoryEntry,
   LocalPosRepository,
   type CloseShiftResult,
   type PosRepository,
@@ -769,6 +772,23 @@ export class FirebasePosRepository implements PosRepository {
       ),
     );
 
+    if (role !== 'cocina') {
+      this.unsubscribes.push(
+        onSnapshot(
+          collection(this.db, 'customers'),
+          (snap) => {
+            if (snap.empty && snap.metadata.fromCache) return;
+            const current = this.local.getState();
+            this.local.replaceState({
+              ...current,
+              customers: snap.docs.map((d) => d.data() as CustomerDirectoryEntry),
+            });
+          },
+          (err) => this.handleSnapshotError('customers', err),
+        ),
+      );
+    }
+
     this.unsubscribes.push(
       onSnapshot(
         doc(this.db, 'settings', 'public'),
@@ -1064,6 +1084,19 @@ export class FirebasePosRepository implements PosRepository {
       );
     }
 
+    if (result.order.customerFiscal?.docId?.trim()) {
+      const normalizedDocKey = result.order.customerFiscal.docId
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '');
+      const dirEntry = (state.customers ?? []).find((c) => c.id === normalizedDocKey);
+      if (dirEntry) {
+        batch.set(doc(this.db, 'customers', dirEntry.id), stripUndefined(dirEntry), {
+          merge: true,
+        });
+      }
+    }
+
     if (this.isAdminWriter()) {
       const touchedIngIds = new Set<string>();
       for (const movement of state.movements) {
@@ -1327,7 +1360,163 @@ export class FirebasePosRepository implements PosRepository {
         throw new Error('Sin permiso en Firestore para guardar los datos fiscales del cliente.');
       }
     }
+    const directoryEntry = buildCustomerDirectoryEntry(
+      updated.customerFiscal,
+      new Date().toISOString(),
+    );
+    if (directoryEntry) {
+      this.commitNonBlocking(
+        setDoc(doc(this.db, 'customers', directoryEntry.id), stripUndefined(directoryEntry), {
+          merge: true,
+        }),
+      );
+    }
     return updated;
+  }
+
+  async updateOrderAdjustments(
+    orderId: string,
+    adjustments: { discountUsd?: number; discountReason?: string; tipUsd?: number },
+  ): Promise<Order> {
+    const updated = await this.local.updateOrderAdjustments(orderId, adjustments);
+    this.commitNonBlocking(
+      setDoc(doc(this.db, 'orders', updated.id), stripUndefined(updated), { merge: true }),
+    );
+    return updated;
+  }
+
+  async moveOrderToLocation(fromLocationId: string, toLocationId: string): Promise<Order> {
+    const moved = await this.local.moveOrderToLocation(fromLocationId, toLocationId);
+    const state = this.local.getState();
+    const fromLoc = state.locations.find((l) => l.id === fromLocationId);
+    const toLoc = state.locations.find((l) => l.id === toLocationId);
+    const nowIso = new Date().toISOString();
+
+    const batch = writeBatch(this.db);
+    batch.set(
+      doc(this.db, 'orders', moved.id),
+      {
+        locationId: moved.locationId,
+        locationLabel: moved.locationLabel,
+        zone: moved.zone,
+        updatedAt: nowIso,
+      },
+      { merge: true },
+    );
+    if (fromLoc) {
+      batch.set(
+        doc(this.db, 'locations', fromLoc.id),
+        {
+          status: 'libre',
+          activeOrderId: null,
+          kitchenReadyAlert: false,
+          pendingSync: false,
+          ...(this.isAdminWriter() ? { preFacturaReady: false } : {}),
+          updatedAt: nowIso,
+        },
+        { merge: true },
+      );
+    }
+    if (toLoc) {
+      batch.set(
+        doc(this.db, 'locations', toLoc.id),
+        {
+          status: toLoc.status,
+          activeOrderId: moved.id,
+          kitchenReadyAlert: Boolean(toLoc.kitchenReadyAlert),
+          pendingSync: Boolean(toLoc.pendingSync),
+          ...(this.isAdminWriter() ? { preFacturaReady: Boolean(toLoc.preFacturaReady) } : {}),
+          updatedAt: nowIso,
+        },
+        { merge: true },
+      );
+    }
+    try {
+      await withTimeout(batch.commit(), 4000, 'moveOrder');
+    } catch (err) {
+      if (typeof console !== 'undefined') {
+        console.warn('[FirebasePosRepository] moveOrder sync deferred/failed:', err);
+      }
+    }
+
+    for (const comanda of state.comandas) {
+      if (comanda.orderId === moved.id) {
+        this.commitNonBlocking(
+          updateDoc(doc(this.db, 'comandas', comanda.id), {
+            locationId: moved.locationId,
+            locationLabel: moved.locationLabel,
+            zone: moved.zone,
+            updatedAt: nowIso,
+          }),
+        );
+      }
+    }
+    return moved;
+  }
+
+  async mergeOrders(sourceLocationId: string, targetLocationId: string): Promise<Order> {
+    const prevSourceLoc = this.local
+      .getState()
+      .locations.find((l) => l.id === sourceLocationId);
+    const prevSourceOrderId = prevSourceLoc?.activeOrderId ?? null;
+    const prevSourceComandaIds = new Set(
+      this.local
+        .getState()
+        .comandas.filter((c) => c.orderId === prevSourceOrderId)
+        .map((c) => c.id),
+    );
+
+    const merged = await this.local.mergeOrders(sourceLocationId, targetLocationId);
+    const state = this.local.getState();
+    const nowIso = new Date().toISOString();
+
+    const batch = writeBatch(this.db);
+    batch.set(doc(this.db, 'orders', merged.id), stripUndefined(merged), { merge: true });
+    batch.set(
+      doc(this.db, 'locations', sourceLocationId),
+      {
+        status: 'libre',
+        activeOrderId: null,
+        kitchenReadyAlert: false,
+        pendingSync: false,
+        ...(this.isAdminWriter() ? { preFacturaReady: false } : {}),
+        updatedAt: nowIso,
+      },
+      { merge: true },
+    );
+    batch.set(
+      doc(this.db, 'locations', targetLocationId),
+      {
+        activeOrderId: merged.id,
+        updatedAt: nowIso,
+      },
+      { merge: true },
+    );
+    if (prevSourceOrderId && this.isAdminWriter()) {
+      batch.delete(doc(this.db, 'orders', prevSourceOrderId));
+    }
+    try {
+      await withTimeout(batch.commit(), 4000, 'mergeOrders');
+    } catch (err) {
+      if (typeof console !== 'undefined') {
+        console.warn('[FirebasePosRepository] mergeOrders sync deferred/failed:', err);
+      }
+    }
+
+    for (const comanda of state.comandas) {
+      if (prevSourceComandaIds.has(comanda.id)) {
+        this.commitNonBlocking(
+          updateDoc(doc(this.db, 'comandas', comanda.id), {
+            orderId: merged.id,
+            locationId: merged.locationId,
+            locationLabel: merged.locationLabel,
+            zone: merged.zone,
+            updatedAt: nowIso,
+          }),
+        );
+      }
+    }
+    return merged;
   }
 
   async settleOrder(orderId: string, payments: PaymentEntry[]): Promise<Order> {
@@ -1409,8 +1598,33 @@ export class FirebasePosRepository implements PosRepository {
     return shift;
   }
 
-  async closeShift(userId: string, notes?: string): Promise<CloseShiftResult> {
-    const res = await this.local.closeShift(userId, notes);
+  async updateShiftOpeningCash(openingCashUsd: number, openingCashBs: number): Promise<Shift> {
+    const updated = await this.local.updateShiftOpeningCash(openingCashUsd, openingCashBs);
+    this.commitNonBlocking(
+      setDoc(doc(this.db, 'shifts', updated.id), stripUndefined(updated), { merge: true }),
+    );
+    return updated;
+  }
+
+  async addShiftExpense(input: {
+    description: string;
+    currency: PaymentCurrency;
+    amountNative: number;
+    createdBy: string;
+  }): Promise<Shift> {
+    const updated = await this.local.addShiftExpense(input);
+    this.commitNonBlocking(
+      setDoc(doc(this.db, 'shifts', updated.id), stripUndefined(updated), { merge: true }),
+    );
+    return updated;
+  }
+
+  async closeShift(
+    userId: string,
+    notes?: string,
+    countedCash?: { countedCashUsd?: number; countedCashBs?: number },
+  ): Promise<CloseShiftResult> {
+    const res = await this.local.closeShift(userId, notes, countedCash);
     const batch = writeBatch(this.db);
     batch.set(doc(this.db, 'shifts', res.shift.id), stripUndefined(res.shift), {
       merge: true,
@@ -1474,6 +1688,14 @@ export class FirebasePosRepository implements PosRepository {
       setDoc(doc(this.db, 'menu', saved.id), stripUndefined(saved), { merge: true }),
     );
     return saved;
+  }
+
+  async deleteMenuItem(menuItemId: string): Promise<void> {
+    if (!this.isAdminWriter()) {
+      throw new Error('Solo Caja / Admin puede eliminar productos del menú.');
+    }
+    await this.local.deleteMenuItem(menuItemId);
+    this.commitNonBlocking(deleteDoc(doc(this.db, 'menu', menuItemId)));
   }
 
   async toggleMenuOutOfStock(

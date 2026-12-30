@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowRightLeft,
   Ban,
   BellRing,
   CheckCircle2,
   Clock,
   CreditCard,
+  GitMerge,
   Minus,
   Plus,
   Printer,
+  Search,
   Send,
   Trash2,
   Umbrella,
@@ -81,6 +84,8 @@ export function CajaFloorView() {
     submitComanda,
     voidOrderItem,
     updateOrderCustomerFiscal,
+    moveOrderToLocation,
+    mergeOrders,
     createPreCuentaPrintJob,
     releaseLocation,
     acknowledgeKitchenReady,
@@ -94,8 +99,16 @@ export function CajaFloorView() {
   // Visual category menu + multi-item cart state
   const [showAddItem, setShowAddItem] = useState(false);
   const [activeCategory, setActiveCategory] = useState<'Todos' | MenuCategory>('Todos');
+  const [menuSearch, setMenuSearch] = useState('');
   const [draftCart, setDraftCart] = useState<DraftCartLine[]>([]);
   const [submittingCart, setSubmittingCart] = useState(false);
+
+  // Move / Merge table state
+  const [showMovePanel, setShowMovePanel] = useState(false);
+  const [moveTargetId, setMoveTargetId] = useState('');
+  const [showMergePanel, setShowMergePanel] = useState(false);
+  const [mergeTargetOrderId, setMergeTargetOrderId] = useState('');
+  const [movingOrMerging, setMovingOrMerging] = useState(false);
 
   // Inline void form state
   const [voidingItemId, setVoidingItemId] = useState<string | null>(null);
@@ -182,13 +195,42 @@ export function CajaFloorView() {
     return openOrderByLocationId.get(selectedLocation.id) ?? null;
   }, [openOrderByLocationId, selectedLocation]);
 
-  const filteredMenu = useMemo(
+  const freeLocations = useMemo(
     () =>
-      activeCategory === 'Todos'
-        ? state.menu
-        : state.menu.filter((item) => item.category === activeCategory),
-    [activeCategory, state.menu],
+      state.locations
+        .filter((loc) => loc.status === 'libre' && loc.id !== selectedLocationId)
+        .sort((a, b) => (a.zone === b.zone ? a.number - b.number : a.zone.localeCompare(b.zone))),
+    [selectedLocationId, state.locations],
   );
+
+  const otherOpenOrders = useMemo(
+    () =>
+      state.orders
+        .filter((o) => o.status === 'abierta' && o.id !== selectedOrder?.id)
+        .sort((a, b) => a.locationLabel.localeCompare(b.locationLabel)),
+    [selectedOrder?.id, state.orders],
+  );
+
+  const filteredMenu = useMemo(() => {
+    const query = menuSearch
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    return state.menu.filter((item) => {
+      if (!query && activeCategory !== 'Todos' && item.category !== activeCategory) {
+        return false;
+      }
+      if (query) {
+        const hay = `${item.name} ${item.category}`
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+        return hay.includes(query);
+      }
+      return true;
+    });
+  }, [activeCategory, menuSearch, state.menu]);
 
   const draftCartTotalUsd = useMemo(
     () => draftCart.reduce((sum, line) => sum + line.priceUsd * line.quantity, 0),
@@ -201,12 +243,51 @@ export function CajaFloorView() {
     // Open visual menu automatically for free tables; collapsed by default when inspecting an active account
     setShowAddItem(!hasOpenOrder);
     setActiveCategory('Todos');
+    setMenuSearch('');
     setDraftCart([]);
+    setShowMovePanel(false);
+    setMoveTargetId('');
+    setShowMergePanel(false);
+    setMergeTargetOrderId('');
     setVoidingItemId(null);
     setVoidReason('');
     setCustomerFiscalDraft(null);
     setActionError(null);
     setActionFeedback(null);
+  };
+
+  const handleMoveTable = async () => {
+    if (!selectedOrder || !moveTargetId) return;
+    setActionError(null);
+    setMovingOrMerging(true);
+    try {
+      const moved = await moveOrderToLocation(selectedOrder.id, moveTargetId);
+      setSelectedLocationId(moved.locationId);
+      setShowMovePanel(false);
+      setMoveTargetId('');
+      setActionFeedback(`Cuenta trasladada a ${moved.locationLabel}.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'No se pudo cambiar de mesa.');
+    } finally {
+      setMovingOrMerging(false);
+    }
+  };
+
+  const handleMergeTable = async () => {
+    if (!selectedOrder || !mergeTargetOrderId) return;
+    setActionError(null);
+    setMovingOrMerging(true);
+    try {
+      const merged = await mergeOrders(selectedOrder.id, mergeTargetOrderId);
+      setSelectedLocationId(merged.locationId);
+      setShowMergePanel(false);
+      setMergeTargetOrderId('');
+      setActionFeedback(`Cuentas unidas en ${merged.locationLabel}.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'No se pudieron unir las cuentas.');
+    } finally {
+      setMovingOrMerging(false);
+    }
   };
 
   const handleAddProductToDraft = (item: MenuItem) => {
@@ -332,7 +413,12 @@ export function CajaFloorView() {
 
   const renderLocationCard = (loc: Location) => {
     const order = loc.status !== 'libre' ? openOrderByLocationId.get(loc.id) : undefined;
-    const totalUsd = order ? calculateOrderTotalUsd(order.items, ivaRate) : 0;
+    const totalUsd = order
+      ? calculateOrderTotalUsd(order.items, ivaRate, {
+          discountUsd: order.discountUsd,
+          tipUsd: order.tipUsd,
+        })
+      : 0;
     const totalBs = order ? usdToBs(totalUsd, rate) : 0;
     const elapsedMin = order ? getElapsedMinutes(order.openedAt, nowMs) : null;
     const badge = STATUS_BADGE[loc.status];
@@ -631,7 +717,10 @@ export function CajaFloorView() {
                 <>
                   {/* Running Totals with IVA Breakdown */}
                   {(() => {
-                    const bd = calculateOrderBreakdown(selectedOrder.items, rate, ivaRate);
+                    const bd = calculateOrderBreakdown(selectedOrder.items, rate, ivaRate, {
+                      discountUsd: selectedOrder.discountUsd,
+                      tipUsd: selectedOrder.tipUsd,
+                    });
                     return (
                       <div className="p-4 rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] space-y-2">
                         <div className="flex items-center justify-between text-xs font-semibold text-[#0F2A36]/75 tabular-nums">
@@ -641,10 +730,24 @@ export function CajaFloorView() {
                           </span>
                           <span>${formatAmountVE(bd.subtotalUsd)}</span>
                         </div>
+                        {bd.discountUsd > 0 && (
+                          <div className="flex items-center justify-between text-xs font-semibold text-[#047857] tabular-nums">
+                            <span>
+                              Descuento{selectedOrder.discountReason ? ` (${selectedOrder.discountReason})` : ''}
+                            </span>
+                            <span>-${formatAmountVE(bd.discountUsd)}</span>
+                          </div>
+                        )}
                         <div className="flex items-center justify-between text-xs font-semibold text-[#0F2A36]/75 tabular-nums">
                           <span>IVA ({formatIvaPercent(bd.ivaRate)})</span>
                           <span>${formatAmountVE(bd.ivaUsd)}</span>
                         </div>
+                        {bd.tipUsd > 0 && (
+                          <div className="flex items-center justify-between text-xs font-semibold text-[#0E7490] tabular-nums">
+                            <span>Servicio / Propina</span>
+                            <span>+${formatAmountVE(bd.tipUsd)}</span>
+                          </div>
+                        )}
                         <div className="pt-2 border-t border-[#E5DFD3] flex items-center justify-between gap-3">
                           <div>
                             <p className="text-xs font-bold text-[#0F2A36]/80">Total a cobrar USD</p>
@@ -682,6 +785,104 @@ export function CajaFloorView() {
                       <span>Cobrar y Cerrar Cuenta</span>
                     </button>
                   </div>
+
+                  {/* Move / Merge Table Controls */}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMovePanel((prev) => !prev);
+                        setShowMergePanel(false);
+                        setActionError(null);
+                      }}
+                      disabled={freeLocations.length === 0}
+                      className="flex-1 min-h-10 px-3 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] disabled:opacity-45 text-xs font-bold text-[#0F2A36] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowRightLeft className="h-3.5 w-3.5 text-[#0E7490]" aria-hidden="true" />
+                      <span>Cambiar mesa/toldo</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMergePanel((prev) => !prev);
+                        setShowMovePanel(false);
+                        setActionError(null);
+                      }}
+                      disabled={otherOpenOrders.length === 0}
+                      className="flex-1 min-h-10 px-3 rounded-xl border border-[#E5DFD3] bg-white hover:bg-[#FAF8F4] disabled:opacity-45 text-xs font-bold text-[#0F2A36] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <GitMerge className="h-3.5 w-3.5 text-[#0E7490]" aria-hidden="true" />
+                      <span>Unir cuentas</span>
+                    </button>
+                  </div>
+
+                  {showMovePanel && (
+                    <div className="p-3 rounded-xl bg-[#FAF8F4] border border-[#0E7490]/35 space-y-2">
+                      <label
+                        htmlFor="caja-move-target"
+                        className="block text-xs font-bold text-[#0F2A36]"
+                      >
+                        Trasladar {selectedLocation.label} a ubicación libre:
+                      </label>
+                      <div className="flex gap-2">
+                        <select
+                          id="caja-move-target"
+                          value={moveTargetId}
+                          onChange={(e) => setMoveTargetId(e.target.value)}
+                          className="flex-1 min-h-10 px-3 rounded-lg border border-[#E5DFD3] bg-white text-xs font-bold text-[#0F2A36]"
+                        >
+                          <option value="">Selecciona destino...</option>
+                          {freeLocations.map((loc) => (
+                            <option key={loc.id} value={loc.id}>
+                              {loc.label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={!moveTargetId || movingOrMerging}
+                          onClick={() => void handleMoveTable()}
+                          className="min-h-10 px-3.5 rounded-lg bg-[#0E7490] hover:bg-[#0B5E75] disabled:opacity-45 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Mover
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {showMergePanel && (
+                    <div className="p-3 rounded-xl bg-[#FAF8F4] border border-[#0E7490]/35 space-y-2">
+                      <label
+                        htmlFor="caja-merge-target"
+                        className="block text-xs font-bold text-[#0F2A36]"
+                      >
+                        Unir consumo de {selectedLocation.label} dentro de otra cuenta abierta:
+                      </label>
+                      <div className="flex gap-2">
+                        <select
+                          id="caja-merge-target"
+                          value={mergeTargetOrderId}
+                          onChange={(e) => setMergeTargetOrderId(e.target.value)}
+                          className="flex-1 min-h-10 px-3 rounded-lg border border-[#E5DFD3] bg-white text-xs font-bold text-[#0F2A36]"
+                        >
+                          <option value="">Selecciona cuenta destino...</option>
+                          {otherOpenOrders.map((o) => (
+                            <option key={o.id} value={o.id}>
+                              {o.locationLabel} (${formatAmountVE(o.totalUsd)})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={!mergeTargetOrderId || movingOrMerging}
+                          onClick={() => void handleMergeTable()}
+                          className="min-h-10 px-3.5 rounded-lg bg-[#0E7490] hover:bg-[#0B5E75] disabled:opacity-45 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Unir
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Optional customer fiscal data */}
                   <CustomerFiscalForm
@@ -733,6 +934,22 @@ export function CajaFloorView() {
 
                 {showAddItem && (
                   <div className="mt-3 p-3.5 rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] space-y-3">
+                    {/* Quick dish search */}
+                    <div className="relative">
+                      <Search
+                        className="h-4 w-4 text-[#0F2A36]/45 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        value={menuSearch}
+                        onChange={(e) => setMenuSearch(e.target.value)}
+                        placeholder="Buscar plato o bebida..."
+                        aria-label="Buscar plato o bebida en Caja"
+                        className="w-full min-h-10 pl-9 pr-3 rounded-xl border border-[#E5DFD3] bg-white text-xs font-semibold text-[#0F2A36] placeholder:text-[#0F2A36]/45"
+                      />
+                    </div>
+
                     {/* Category tabs */}
                     <div
                       className="flex flex-wrap gap-1.5"

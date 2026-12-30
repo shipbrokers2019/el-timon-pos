@@ -90,12 +90,37 @@ function renderMethodIcon(method: PaymentMethod) {
 }
 
 export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps) {
-  const { state, settleOrder, updateOrderCustomerFiscal } = usePos();
+  const { state, settleOrder, updateOrderCustomerFiscal, updateOrderAdjustments } = usePos();
   const rate = state.settings.exchangeRate;
   const ivaRate = resolveIvaRate(state.settings.ivaRate);
+
+  const [discountInput, setDiscountInput] = useState<string>(
+    order.discountUsd ? String(order.discountUsd) : '',
+  );
+  const [discountReason, setDiscountReason] = useState<string>(order.discountReason ?? '');
+  const [tipInput, setTipInput] = useState<string>(order.tipUsd ? String(order.tipUsd) : '');
+  const [showAdjustments, setShowAdjustments] = useState<boolean>(
+    () => Boolean((order.discountUsd ?? 0) > 0 || (order.tipUsd ?? 0) > 0),
+  );
+  const [splitWays, setSplitWays] = useState<number>(1);
+
+  const parsedDiscountUsd = useMemo(() => {
+    const n = Number(discountInput.replace(',', '.'));
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }, [discountInput]);
+
+  const parsedTipUsd = useMemo(() => {
+    const n = Number(tipInput.replace(',', '.'));
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }, [tipInput]);
+
   const breakdown = useMemo(
-    () => calculateOrderBreakdown(order.items, rate, ivaRate),
-    [order.items, rate, ivaRate],
+    () =>
+      calculateOrderBreakdown(order.items, rate, ivaRate, {
+        discountUsd: parsedDiscountUsd,
+        tipUsd: parsedTipUsd,
+      }),
+    [order.items, rate, ivaRate, parsedDiscountUsd, parsedTipUsd],
   );
   const totalUsd = breakdown.totalUsd;
 
@@ -192,6 +217,17 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
       if (customerFiscalDraft !== null) {
         await updateOrderCustomerFiscal(order.id, customerFiscalDraft);
       }
+      if (
+        parsedDiscountUsd !== (order.discountUsd ?? 0) ||
+        parsedTipUsd !== (order.tipUsd ?? 0) ||
+        discountReason.trim() !== (order.discountReason ?? '')
+      ) {
+        await updateOrderAdjustments(order.id, {
+          discountUsd: parsedDiscountUsd,
+          discountReason: discountReason.trim() || undefined,
+          tipUsd: parsedTipUsd,
+        });
+      }
       const closedOrder = await settleOrder(order.id, payments);
       onSettled?.(closedOrder);
       onClose();
@@ -262,6 +298,159 @@ export function CheckoutModal({ order, onClose, onSettled }: CheckoutModalProps)
                   Bs {formatAmountVE(summary.totalBs)}
                 </p>
               </div>
+            </div>
+
+            {(breakdown.discountUsd > 0 || breakdown.tipUsd > 0) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E5DFD3] text-xs font-semibold tabular-nums">
+                {breakdown.discountUsd > 0 && (
+                  <span className="text-[#B91C1C]">
+                    Descuento: -${formatAmountVE(breakdown.discountUsd)}
+                  </span>
+                )}
+                {breakdown.tipUsd > 0 && (
+                  <span className="text-[#047857]">
+                    Servicio / Propina: +${formatAmountVE(breakdown.tipUsd)}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* Collapsible Discounts, Tip & Split Check */}
+            <div className="pt-2 border-t border-[#E5DFD3] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAdjustments((prev) => !prev)}
+                  className="text-xs font-bold text-[#0E7490] hover:underline cursor-pointer"
+                >
+                  {showAdjustments
+                    ? 'Ocultar descuento, propina y dividir cuenta'
+                    : '+ Descuento / Cortesía · Propina · Dividir cuenta'}
+                </button>
+              </div>
+
+              {showAdjustments && (
+                <div className="p-3 rounded-xl bg-[#FAF8F4] border border-[#E5DFD3] space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label
+                        htmlFor="checkout-discount-usd"
+                        className="block text-[11px] font-bold text-[#0F2A36] mb-1"
+                      >
+                        Descuento / Cortesía (USD)
+                      </label>
+                      <input
+                        id="checkout-discount-usd"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={discountInput}
+                        onChange={(e) => setDiscountInput(e.target.value)}
+                        placeholder="0.00"
+                        className="w-full min-h-10 px-3 rounded-lg border border-[#E5DFD3] bg-white text-xs font-bold text-[#0F2A36] tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="checkout-discount-reason"
+                        className="block text-[11px] font-bold text-[#0F2A36] mb-1"
+                      >
+                        Motivo (opcional)
+                      </label>
+                      <input
+                        id="checkout-discount-reason"
+                        type="text"
+                        maxLength={120}
+                        value={discountReason}
+                        onChange={(e) => setDiscountReason(e.target.value)}
+                        placeholder="Ej. Cortesía / Cliente frecuente"
+                        className="w-full min-h-10 px-3 rounded-lg border border-[#E5DFD3] bg-white text-xs font-semibold text-[#0F2A36]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="w-36">
+                      <label
+                        htmlFor="checkout-tip-usd"
+                        className="block text-[11px] font-bold text-[#0F2A36] mb-1"
+                      >
+                        Propina / Servicio (USD)
+                      </label>
+                      <input
+                        id="checkout-tip-usd"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={tipInput}
+                        onChange={(e) => setTipInput(e.target.value)}
+                        placeholder="0.00"
+                        className="w-full min-h-10 px-3 rounded-lg border border-[#E5DFD3] bg-white text-xs font-bold text-[#0F2A36] tabular-nums"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTipInput('0')}
+                      className="min-h-10 px-3 rounded-lg border border-[#E5DFD3] bg-white hover:bg-[#F2EDE4] text-xs font-bold text-[#0F2A36] cursor-pointer"
+                    >
+                      Sin propina
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTipInput((breakdown.subtotalUsd * 0.1).toFixed(2))
+                      }
+                      className="min-h-10 px-3 rounded-lg border border-[#0E7490]/35 bg-[#0E7490]/10 hover:bg-[#0E7490]/20 text-xs font-bold text-[#0E7490] cursor-pointer"
+                    >
+                      +10% Servicio (${formatAmountVE(breakdown.subtotalUsd * 0.1)})
+                    </button>
+                  </div>
+
+                  <div className="pt-2 border-t border-[#E5DFD3] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-bold text-[#0F2A36]">
+                        Dividir entre:
+                      </span>
+                      {[1, 2, 3, 4, 5, 6].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => setSplitWays(n)}
+                          className={`min-h-8 min-w-8 px-2 rounded-lg border text-xs font-bold tabular-nums cursor-pointer ${
+                            splitWays === n
+                              ? 'bg-[#0E7490] border-[#0E7490] text-white'
+                              : 'bg-white border-[#E5DFD3] text-[#0F2A36]'
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+                    {splitWays > 1 && (
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-[#0F2A36] tabular-nums">
+                          c/u: ${formatAmountVE(summary.totalUsd / splitWays)} · Bs{' '}
+                          {formatAmountVE(summary.totalBs / splitWays)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const perPersonUsd = summary.totalUsd / splitWays;
+                            const perPersonNative =
+                              selectedCurrency === 'USD'
+                                ? perPersonUsd
+                                : usdToBs(perPersonUsd, rate);
+                            setAmountInput(perPersonNative.toFixed(2));
+                          }}
+                          className="min-h-8 px-2.5 rounded-lg bg-[#047857] text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Cargar 1 parte
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

@@ -243,7 +243,10 @@ function buildTicketSections(payload: TicketPayload): TicketSections {
       } = payload;
       const activeItems = order.items.filter((item) => item.voided !== true);
       const ivaRate = resolveIvaRate(order.ivaRate);
-      const breakdown = calculateOrderBreakdown(activeItems, exchangeRate, ivaRate);
+      const breakdown = calculateOrderBreakdown(activeItems, exchangeRate, ivaRate, {
+        discountUsd: order.discountUsd,
+        tipUsd: order.tipUsd,
+      });
       const ivaPctLabel = formatIvaPercent(breakdown.ivaRate);
 
       const isClosed = order.status === 'cerrada';
@@ -296,7 +299,20 @@ function buildTicketSections(payload: TicketPayload): TicketSections {
       bodyLines.push(
         DIVIDER_LINE,
         formatColumns('Subtotal Productos:', `$${formatAmountVE(breakdown.subtotalUsd)}`),
+        ...(breakdown.discountUsd > 0
+          ? [
+              formatColumns(
+                order.discountReason?.trim()
+                  ? `Descuento (${order.discountReason.trim().slice(0, 14)}):`
+                  : 'Descuento:',
+                `-$${formatAmountVE(breakdown.discountUsd)}`,
+              ),
+            ]
+          : []),
         formatColumns(`IVA (${ivaPctLabel}):`, `$${formatAmountVE(breakdown.ivaUsd)}`),
+        ...(breakdown.tipUsd > 0
+          ? [formatColumns('Servicio / Propina:', `$${formatAmountVE(breakdown.tipUsd)}`)]
+          : []),
         DIVIDER_LINE,
         formatColumns('TOTAL A COBRAR USD:', `$${formatAmountVE(breakdown.totalUsd)}`),
         formatColumns('TOTAL A COBRAR Bs:', `Bs ${formatAmountVE(breakdown.totalBs)}`),
@@ -362,6 +378,70 @@ function buildTicketSections(payload: TicketPayload): TicketSections {
         const label = `${PAYMENT_METHOD_LABELS[method]} (${bucket.count})`;
         const amounts = `$${formatAmountVE(bucket.totalUsd)} / Bs ${formatAmountVE(bucket.totalBs)}`;
         bodyLines.push(formatColumns(label, amounts));
+      }
+
+      const expenses = shift.expenses ?? [];
+      const expensesUsd = expenses
+        .filter((e) => e.currency === 'USD')
+        .reduce((sum, e) => sum + e.amountNative, 0);
+      const expensesBs = expenses
+        .filter((e) => e.currency === 'VES')
+        .reduce((sum, e) => sum + e.amountNative, 0);
+
+      if (
+        (shift.openingCashUsd ?? 0) > 0 ||
+        (shift.openingCashBs ?? 0) > 0 ||
+        expenses.length > 0 ||
+        shift.countedCashUsd !== undefined ||
+        shift.countedCashBs !== undefined
+      ) {
+        const expectedUsd =
+          (shift.openingCashUsd ?? 0) +
+          (shift.totalsByMethod.efectivo_usd?.totalUsd ?? 0) -
+          expensesUsd;
+        const expectedBs =
+          (shift.openingCashBs ?? 0) +
+          (shift.totalsByMethod.efectivo_bs?.totalBs ?? 0) -
+          expensesBs;
+        bodyLines.push(DIVIDER_LINE, ...wrapLine('ARQUEO DE EFECTIVO:'));
+        if ((shift.openingCashUsd ?? 0) > 0 || (shift.openingCashBs ?? 0) > 0) {
+          bodyLines.push(
+            formatColumns(
+              'Fondo inicial:',
+              `$${formatAmountVE(shift.openingCashUsd ?? 0)} / Bs ${formatAmountVE(shift.openingCashBs ?? 0)}`,
+            ),
+          );
+        }
+        if (expenses.length > 0) {
+          bodyLines.push(
+            formatColumns(
+              `Gastos (${expenses.length}):`,
+              `-$${formatAmountVE(expensesUsd)} / -Bs ${formatAmountVE(expensesBs)}`,
+            ),
+          );
+        }
+        bodyLines.push(
+          formatColumns(
+            'Esperado:',
+            `$${formatAmountVE(expectedUsd)} / Bs ${formatAmountVE(expectedBs)}`,
+          ),
+        );
+        if (shift.countedCashUsd !== undefined || shift.countedCashBs !== undefined) {
+          const countedUsd = shift.countedCashUsd ?? 0;
+          const countedBs = shift.countedCashBs ?? 0;
+          const diffUsd = countedUsd - expectedUsd;
+          const diffBs = countedBs - expectedBs;
+          bodyLines.push(
+            formatColumns(
+              'Contado:',
+              `$${formatAmountVE(countedUsd)} / Bs ${formatAmountVE(countedBs)}`,
+            ),
+            formatColumns(
+              'Diferencia:',
+              `${diffUsd >= 0 ? '+' : ''}$${formatAmountVE(diffUsd)} / ${diffBs >= 0 ? '+' : ''}Bs ${formatAmountVE(diffBs)}`,
+            ),
+          );
+        }
       }
 
       bodyLines.push(DOUBLE_DIVIDER_LINE);

@@ -64,10 +64,10 @@ rules_version = '2';
 // Document ID: comandaId (append-only round / void alert; no prices or PII)
 // Fields:
 //   - id: string (required, == {comandaId}, 1..128 chars, immutable)
-//   - orderId: string (required, 1..128 chars, immutable)
-//   - locationId: string (required, 1..64 chars, immutable)
-//   - locationLabel: string (optional, 1..40 chars, immutable for non-admin)
-//   - zone: string (optional, enum: 'mesas' | 'toldos', immutable for non-admin)
+//   - orderId: string (required, 1..128 chars; movable on open-order merge/move by mesonero/caja_admin)
+//   - locationId: string (required, 1..64 chars; movable on open-order merge/move by mesonero/caja_admin)
+//   - locationLabel: string (optional, 1..40 chars; movable on open-order merge/move by mesonero/caja_admin)
+//   - zone: string (optional, enum: 'mesas' | 'toldos'; movable on open-order merge/move by mesonero/caja_admin)
 //   - sequenceNumber: int (optional, 1..999999, immutable for non-admin)
 //   - ticketNumber: int (optional, 1..999999, immutable for non-admin)
 //   - roundNumber: int (optional, 1..999, immutable for non-admin)
@@ -87,9 +87,9 @@ rules_version = '2';
 // Document ID: orderId
 // Fields:
 //   - id: string (required, == {orderId}, 1..128 chars, immutable)
-//   - locationId: string (required, 1..64 chars, immutable)
-//   - locationLabel: string (optional, 1..40 chars)
-//   - zone: string (optional, enum: 'mesas' | 'toldos')
+//   - locationId: string (required, 1..64 chars; mutable while abierta, frozen once cerrada)
+//   - locationLabel: string (optional, 1..40 chars; mutable while abierta, frozen once cerrada)
+//   - zone: string (optional, enum: 'mesas' | 'toldos'; mutable while abierta, frozen once cerrada)
 //   - status: string (required, enum: 'abierta' | 'cerrada')
 //   - items: list of maps (required, 0..200 entries)
 //   - payments: list of maps (required, 0..20 entries; must be empty for mesonero)
@@ -97,6 +97,9 @@ rules_version = '2';
 //   - ivaRate: number (optional, 0..1; frozen once status == 'cerrada')
 //   - ivaUsd: number (optional, 0..100000; frozen once status == 'cerrada')
 //   - ivaBs: number (optional, 0..1000000000; frozen once status == 'cerrada')
+//   - discountUsd: number (optional, 0..100000; caja_admin only, frozen once status == 'cerrada')
+//   - discountReason: string | null (optional, 0..200 chars; caja_admin only, frozen once status == 'cerrada')
+//   - tipUsd: number (optional, 0..100000; caja_admin only, frozen once status == 'cerrada')
 //   - totalUsd: number (required, 0..100000)
 //   - totalBs: number (optional, 0..1000000000)
 //   - exchangeRate: number | null (optional, > 0..1000000; frozen once status == 'cerrada')
@@ -165,7 +168,22 @@ rules_version = '2';
 //   - totalSalesUsd: number (optional, 0..10000000, immutable once cerrado)
 //   - totalSalesBs: number (optional, 0..10000000000, immutable once cerrado)
 //   - totalsByMethod: map (optional, keys in ['zelle','efectivo_usd','debito_punto','efectivo_bs','pago_movil'])
+//   - openingCashUsd: number (optional, 0..1000000, immutable once cerrado)
+//   - openingCashBs: number (optional, 0..10000000000, immutable once cerrado)
+//   - countedCashUsd: number | null (optional, 0..1000000, immutable once cerrado)
+//   - countedCashBs: number | null (optional, 0..10000000000, immutable once cerrado)
+//   - expenses: list of maps (optional, 0..200 entries, immutable once cerrado)
 //   - notes: string | null (optional, 0..500 chars)
+//   - updatedAt: timestamp | ISO-8601 string (optional)
+//
+// Collection: /customers/{customerId}  [Read/Create/Update: mesonero & caja_admin; Delete: caja_admin ONLY; DENIED to cocina]
+// Document ID: customerId (fiscal customer directory for autocomplete)
+// Fields:
+//   - id: string (required, == {customerId}, 1..64 chars, immutable)
+//   - docId: string (required, 1..40 chars)
+//   - name: string (required, 1..100 chars)
+//   - phone: string | null (optional, 0..40 chars)
+//   - address: string | null (optional, 0..200 chars)
 //   - updatedAt: timestamp | ISO-8601 string (optional)
 //
 // Collection: /users/{userId}  [Write: caja_admin ONLY; Read: caja_admin (all) or mesonero/cocina (own role ONLY)]
@@ -327,6 +345,10 @@ service cloud.firestore {
 
     function isOptionalNumberRange(data, field, minVal, maxVal) {
       return !(field in data) || isValidNumberRange(data[field], minVal, maxVal);
+    }
+
+    function isNullableNumberRange(data, field, minVal, maxVal) {
+      return !(field in data) || data[field] == null || isValidNumberRange(data[field], minVal, maxVal);
     }
 
     function isOptionalIntRange(data, field, minVal, maxVal) {
@@ -506,6 +528,7 @@ service cloud.firestore {
           'id', 'locationId', 'locationLabel', 'zone', 'status',
           'items', 'payments',
           'subtotalUsd', 'ivaRate', 'ivaUsd', 'ivaBs',
+          'discountUsd', 'discountReason', 'tipUsd',
           'totalUsd', 'totalBs', 'exchangeRate',
           'voidedCount', 'waiterId', 'waiterName', 'shiftId', 'customerFiscal', 'preFactura',
           'pendingSync', 'openedAt', 'createdAt', 'updatedAt', 'closedAt', 'closedBy'
@@ -524,6 +547,9 @@ service cloud.firestore {
         isOptionalNumberRange(data, 'ivaRate', 0, 1) &&
         isOptionalNumberRange(data, 'ivaUsd', 0, 100000) &&
         isOptionalNumberRange(data, 'ivaBs', 0, 1000000000) &&
+        isOptionalNumberRange(data, 'discountUsd', 0, 100000) &&
+        isNullableString(data, 'discountReason', 0, 200) &&
+        isOptionalNumberRange(data, 'tipUsd', 0, 100000) &&
         isValidNumberRange(data.totalUsd, 0, 100000) &&
         isOptionalNumberRange(data, 'totalBs', 0, 1000000000) &&
         (!('exchangeRate' in data) || data.exchangeRate == null || (data.exchangeRate is number && data.exchangeRate > 0 && data.exchangeRate <= 1000000));
@@ -602,7 +628,9 @@ service cloud.firestore {
           'id', 'status', 'openedAt', 'openedBy', 'closedAt', 'closedBy',
           'exchangeRateAtClose', 'orderCount', 'ordersCount',
           'totalUsd', 'totalBs', 'totalSalesUsd', 'totalSalesBs',
-          'totalsByMethod', 'notes', 'updatedAt'
+          'totalsByMethod',
+          'openingCashUsd', 'openingCashBs', 'countedCashUsd', 'countedCashBs', 'expenses',
+          'notes', 'updatedAt'
         ]) &&
         hasRequiredFields(data, ['id', 'status', 'openedAt']) &&
         isValidString(data.id, 1, 128) &&
@@ -616,7 +644,11 @@ service cloud.firestore {
         isOptionalNumberRange(data, 'totalUsd', 0, 10000000) &&
         isOptionalNumberRange(data, 'totalBs', 0, 10000000000) &&
         isOptionalNumberRange(data, 'totalSalesUsd', 0, 10000000) &&
-        isOptionalNumberRange(data, 'totalSalesBs', 0, 10000000000);
+        isOptionalNumberRange(data, 'totalSalesBs', 0, 10000000000) &&
+        isOptionalNumberRange(data, 'openingCashUsd', 0, 1000000) &&
+        isOptionalNumberRange(data, 'openingCashBs', 0, 10000000000) &&
+        isNullableNumberRange(data, 'countedCashUsd', 0, 1000000) &&
+        isNullableNumberRange(data, 'countedCashBs', 0, 10000000000);
 
       let metaOk = isOptionalString(data, 'openedBy', 1, 128) &&
         isNullableTimestampOrIso(data, 'closedAt') &&
@@ -625,10 +657,27 @@ service cloud.firestore {
           data.totalsByMethod is map &&
           data.totalsByMethod.keys().hasOnly(['zelle', 'efectivo_usd', 'debito_punto', 'efectivo_bs', 'pago_movil'])
         )) &&
+        (!('expenses' in data) || (
+          data.expenses is list &&
+          data.expenses.size() <= 200 &&
+          (data.expenses.size() == 0 || data.expenses[0] is map)
+        )) &&
         isNullableString(data, 'notes', 0, 500) &&
         isOptionalTimestampOrIso(data, 'updatedAt');
 
       return coreOk && totalsOk && metaOk;
+    }
+
+    function isValidCustomerRecord(data, customerId) {
+      return hasOnlyAllowedFields(data, ['id', 'docId', 'name', 'phone', 'address', 'updatedAt']) &&
+        hasRequiredFields(data, ['id', 'docId', 'name']) &&
+        isValidString(data.id, 1, 64) &&
+        data.id == customerId &&
+        isValidString(data.docId, 1, 40) &&
+        isValidString(data.name, 1, 100) &&
+        isNullableString(data, 'phone', 0, 40) &&
+        isNullableString(data, 'address', 0, 200) &&
+        isOptionalTimestampOrIso(data, 'updatedAt');
     }
 
     function isValidUserProfile(data, userId) {
@@ -725,7 +774,8 @@ service cloud.firestore {
 
     // Mesonero location updates:
     // - Only operational fields allowed (never zone, number, label, id, preFacturaReady).
-    // - Cannot close/free an occupied table (`libre`) or clear/replace an activeOrderId.
+    // - May free an 'ocupada' source location to 'libre' (with activeOrderId: null) when
+    //   moving/merging an open order; otherwise cannot swap activeOrderId on an occupied location.
     function isValidMesoneroLocationUpdate() {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       let prevStatus = resource.data.status;
@@ -734,14 +784,14 @@ service cloud.firestore {
       let hasOrder = ('activeOrderId' in request.resource.data) && request.resource.data.activeOrderId != null;
 
       return changed.hasOnly(['status', 'activeOrderId', 'pendingSync', 'kitchenReadyAlert', 'updatedAt']) &&
-        // Once an order is attached, mesonero cannot clear or swap activeOrderId
-        (!hadOrder || (hasOrder && request.resource.data.activeOrderId == resource.data.activeOrderId)) &&
-        // Allowed status transitions for mesonero (closing to 'libre' is caja_admin only)
         (
           (prevStatus == 'libre' && nextStatus == 'libre' && !hasOrder) ||
           (prevStatus == 'libre' && nextStatus == 'ocupada' && hasOrder) ||
-          (prevStatus == 'ocupada' && nextStatus in ['ocupada', 'por_cobrar']) ||
-          (prevStatus == 'por_cobrar' && nextStatus in ['por_cobrar', 'ocupada'])
+          (prevStatus == 'ocupada' && nextStatus == 'libre' && !hasOrder) ||
+          (prevStatus == 'ocupada' && nextStatus in ['ocupada', 'por_cobrar'] &&
+            (!hadOrder || (hasOrder && request.resource.data.activeOrderId == resource.data.activeOrderId))) ||
+          (prevStatus == 'por_cobrar' && nextStatus in ['por_cobrar', 'ocupada'] &&
+            (!hadOrder || (hasOrder && request.resource.data.activeOrderId == resource.data.activeOrderId)))
         );
     }
 
@@ -763,12 +813,16 @@ service cloud.firestore {
     }
 
     // Mesonero comanda updates:
-    // - Strictly limited to LAN print fallback (`printStatus == 'printed_locally'`)
-    //   and clearing offline sync badge (`pendingSync == false`); sequenceNumber immutable.
+    // - Limited to LAN print fallback (`printStatus == 'printed_locally'`),
+    //   clearing offline sync badge (`pendingSync == false`), and reassigning
+    //   `locationId`/`locationLabel`/`zone`/`orderId` when moving/merging an open order.
     function isValidMesoneroComandaUpdate() {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
 
-      return changed.hasOnly(['printStatus', 'pendingSync', 'updatedAt']) &&
+      return changed.hasOnly([
+          'printStatus', 'pendingSync', 'updatedAt',
+          'locationId', 'locationLabel', 'zone', 'orderId'
+        ]) &&
         (!changed.hasAny(['printStatus']) || (
           request.resource.data.printStatus == 'printed_locally' &&
           (!('printStatus' in resource.data) || resource.data.printStatus in ['pending', 'failed'])
@@ -791,13 +845,14 @@ service cloud.firestore {
         isOptionalTimestampOrIso(request.resource.data, 'updatedAt');
     }
 
-    // Mesonero append-only item update:
+    // Mesonero append-only item update (plus open-order move/merge location fields):
     // - Cannot shrink item list, drop totalUsd, or overwrite boundary items.
     function isValidMesoneroOrderAppendUpdate(changed) {
       let prevItems = resource.data.items;
       let nextItems = request.resource.data.items;
 
       return changed.hasOnly([
+          'locationId', 'locationLabel', 'zone',
           'items', 'subtotalUsd', 'ivaRate', 'ivaUsd', 'ivaBs',
           'totalUsd', 'totalBs', 'exchangeRate',
           'customerFiscal',
@@ -825,16 +880,19 @@ service cloud.firestore {
     }
 
     // Admin order updates:
-    // - Protects core IDs and freezes financial snapshot once an order is 'cerrada'
+    // - Protects core ID and allows moving/merging open orders (`locationId`, `locationLabel`, `zone`),
+    //   while freezing location & financial snapshot once an order is 'cerrada'
     //   so future exchange-rate changes can never alter historical closed orders.
     function isValidAdminOrderUpdate() {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
-      return !changed.hasAny(['id', 'locationId']) &&
+      return !changed.hasAny(['id']) &&
         isUnchangedIfPresent('createdAt') &&
         isUnchangedIfPresent('openedAt') &&
         (resource.data.status == 'abierta' || !changed.hasAny([
-          'status', 'items', 'payments',
+          'status', 'locationId', 'locationLabel', 'zone',
+          'items', 'payments',
           'subtotalUsd', 'ivaRate', 'ivaUsd', 'ivaBs',
+          'discountUsd', 'discountReason', 'tipUsd',
           'totalUsd', 'totalBs', 'exchangeRate',
           'openedAt', 'closedAt', 'closedBy', 'shiftId'
         ]));
@@ -853,6 +911,9 @@ service cloud.firestore {
         request.resource.data.payments.size() <= 20 &&
         request.resource.data.payments[0] is map &&
         isValidNumberRange(request.resource.data.totalUsd, 0, 100000) &&
+        isOptionalNumberRange(request.resource.data, 'discountUsd', 0, 100000) &&
+        isNullableString(request.resource.data, 'discountReason', 0, 200) &&
+        isOptionalNumberRange(request.resource.data, 'tipUsd', 0, 100000) &&
         isNullableTimestampOrIso(request.resource.data, 'closedAt') &&
         (!('customerFiscal' in request.resource.data) ||
           request.resource.data.customerFiscal == null ||
@@ -860,7 +921,7 @@ service cloud.firestore {
     }
 
     // Admin shift updates:
-    // - Freezes financial totals once a shift is 'cerrado' (only notes/updatedAt editable).
+    // - Freezes financial totals, cash counts & expenses once a shift is 'cerrado' (only notes/updatedAt editable).
     function isValidAdminShiftUpdate() {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       return !changed.hasAny(['id', 'openedAt']) &&
@@ -869,7 +930,10 @@ service cloud.firestore {
           'status', 'closedAt', 'closedBy', 'exchangeRateAtClose',
           'orderCount', 'ordersCount',
           'totalUsd', 'totalBs', 'totalSalesUsd', 'totalSalesBs',
-          'totalsByMethod'
+          'totalsByMethod',
+          'openingCashUsd', 'openingCashBs',
+          'countedCashUsd', 'countedCashBs',
+          'expenses'
         ]));
     }
 
@@ -922,7 +986,7 @@ service cloud.firestore {
       let role = currentStationRole();
       return role != null &&
         isValidComanda(request.resource.data, comandaId) && (
-          (role == 'caja_admin' && areImmutableFieldsUnchanged(['id', 'orderId', 'locationId']) && isUnchangedIfPresent('createdAt')) ||
+          (role == 'caja_admin' && areImmutableFieldsUnchanged(['id']) && isUnchangedIfPresent('createdAt')) ||
           (role == 'cocina' && isValidCocinaComandaUpdate()) ||
           (role == 'mesonero' && isValidMesoneroComandaUpdate())
         );
@@ -944,7 +1008,10 @@ service cloud.firestore {
             (!('closedAt' in request.resource.data) || request.resource.data.closedAt == null) &&
             (!('closedBy' in request.resource.data) || request.resource.data.closedBy == null) &&
             (!('voidedCount' in request.resource.data) || request.resource.data.voidedCount == 0) &&
-            (!('preFactura' in request.resource.data) || request.resource.data.preFactura == null)
+            (!('preFactura' in request.resource.data) || request.resource.data.preFactura == null) &&
+            (!('discountUsd' in request.resource.data) || request.resource.data.discountUsd == 0) &&
+            (!('discountReason' in request.resource.data) || request.resource.data.discountReason == null || request.resource.data.discountReason == '') &&
+            (!('tipUsd' in request.resource.data) || request.resource.data.tipUsd == 0)
           )
         );
     }
@@ -1135,6 +1202,18 @@ service cloud.firestore {
       allow read: if canReadPrintJob();
       allow create: if canCreatePrintJob(jobId);
       allow update: if canUpdatePrintJob(jobId);
+      allow delete: if isAdmin();
+    }
+
+    // 8. /customers/{customerId} — Fiscal Customer Directory (autocomplete)
+    // Read/Create/Update: mesonero & caja_admin (DENIED to cocina).
+    // Delete: caja_admin ONLY.
+    match /customers/{customerId} {
+      allow read: if isFloorReader();
+      allow create: if isFloorReader() && isValidCustomerRecord(request.resource.data, customerId);
+      allow update: if isFloorReader() &&
+        isValidCustomerRecord(request.resource.data, customerId) &&
+        areImmutableFieldsUnchanged(['id']);
       allow delete: if isAdmin();
     }
 

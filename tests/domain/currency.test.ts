@@ -164,9 +164,13 @@ describe('calculateOrderTotalUsd', () => {
     expect(breakdown).toEqual({
       subtotalUsd: 44.5,
       subtotalBs: 2225,
+      discountUsd: 0,
+      discountBs: 0,
       ivaRate: 0.16,
       ivaUsd: 7.12,
       ivaBs: 356,
+      tipUsd: 0,
+      tipBs: 0,
       totalUsd: 51.62,
       totalBs: 2581,
     });

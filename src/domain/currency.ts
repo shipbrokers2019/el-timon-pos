@@ -122,6 +122,10 @@ export function formatIvaPercent(ivaRate: number): string {
 export interface OrderBreakdown {
   subtotalUsd: number;
   subtotalBs: number;
+  discountUsd: number;
+  discountBs: number;
+  tipUsd: number;
+  tipBs: number;
   ivaRate: number;
   ivaUsd: number;
   ivaBs: number;
@@ -144,18 +148,33 @@ export function calculateOrderBreakdown(
   items: OrderItem[],
   rate: number,
   ivaRate = DEFAULT_IVA_RATE,
+  options?: { discountUsd?: number; tipUsd?: number },
 ): OrderBreakdown {
   assertValidRate(rate);
   const subtotalUsd = calculateOrderSubtotalUsd(items);
-  const ivaUsd = roundMoney(subtotalUsd * ivaRate);
-  const totalUsd = roundMoney(subtotalUsd + ivaUsd);
+  const rawDiscount = options?.discountUsd ?? 0;
+  const discountUsd = roundMoney(
+    Math.min(subtotalUsd, Math.max(0, Number.isFinite(rawDiscount) ? rawDiscount : 0)),
+  );
+  const taxableBaseUsd = roundMoney(Math.max(0, subtotalUsd - discountUsd));
+  const ivaUsd = roundMoney(taxableBaseUsd * ivaRate);
+  const rawTip = options?.tipUsd ?? 0;
+  const tipUsd = roundMoney(Math.max(0, Number.isFinite(rawTip) ? rawTip : 0));
+  const totalUsd = roundMoney(taxableBaseUsd + ivaUsd + tipUsd);
+
   const subtotalBs = usdToBs(subtotalUsd, rate);
+  const discountBs = usdToBs(discountUsd, rate);
+  const tipBs = usdToBs(tipUsd, rate);
   const totalBs = usdToBs(totalUsd, rate);
-  const ivaBs = roundMoney(totalBs - subtotalBs);
+  const ivaBs = roundMoney(Math.max(0, totalBs - (subtotalBs - discountBs) - tipBs));
 
   return {
     subtotalUsd,
     subtotalBs,
+    discountUsd,
+    discountBs,
+    tipUsd,
+    tipBs,
     ivaRate,
     ivaUsd,
     ivaBs,
@@ -167,10 +186,18 @@ export function calculateOrderBreakdown(
 export function calculateOrderTotalUsd(
   items: OrderItem[],
   ivaRate = DEFAULT_IVA_RATE,
+  options?: { discountUsd?: number; tipUsd?: number },
 ): number {
   const subtotalUsd = calculateOrderSubtotalUsd(items);
-  const ivaUsd = roundMoney(subtotalUsd * ivaRate);
-  return roundMoney(subtotalUsd + ivaUsd);
+  const rawDiscount = options?.discountUsd ?? 0;
+  const discountUsd = roundMoney(
+    Math.min(subtotalUsd, Math.max(0, Number.isFinite(rawDiscount) ? rawDiscount : 0)),
+  );
+  const taxableBaseUsd = roundMoney(Math.max(0, subtotalUsd - discountUsd));
+  const ivaUsd = roundMoney(taxableBaseUsd * ivaRate);
+  const rawTip = options?.tipUsd ?? 0;
+  const tipUsd = roundMoney(Math.max(0, Number.isFinite(rawTip) ? rawTip : 0));
+  return roundMoney(taxableBaseUsd + ivaUsd + tipUsd);
 }
 
 export interface PaymentSummary {

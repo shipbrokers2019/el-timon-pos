@@ -52,6 +52,7 @@ export function SettingsView() {
     updateExchangeRate,
     updateIvaRate,
     saveMenuItem,
+    deleteMenuItem,
     saveUser,
     deleteUser,
     savePrinterConfig,
@@ -78,6 +79,7 @@ export function SettingsView() {
 
   // Menu inline edits (price drafts)
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
+  const [confirmingDeleteMenuId, setConfirmingDeleteMenuId] = useState<string | null>(null);
   const [newMenuName, setNewMenuName] = useState('');
   const [newMenuCategory, setNewMenuCategory] = useState<MenuCategory>('Platos');
   const [newMenuPrice, setNewMenuPrice] = useState('');
@@ -254,6 +256,19 @@ export function SettingsView() {
       setFeedbackMessage(`Producto "${name}" agregado al menú.`);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'No se pudo agregar el producto.');
+    }
+  };
+
+  const handleDeleteMenuItem = async (item: MenuItem) => {
+    setErrorMessage(null);
+    setFeedbackMessage(null);
+    try {
+      await deleteMenuItem(item.id);
+      setConfirmingDeleteMenuId(null);
+      setFeedbackMessage(`Producto "${item.name}" eliminado del menú.`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'No se pudo eliminar el producto.');
+      setConfirmingDeleteMenuId(null);
     }
   };
 
@@ -704,13 +719,42 @@ export function SettingsView() {
                         />
                       </td>
                       <td className="py-2.5 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => void handleSaveMenuPrice(item)}
-                          className="min-h-12 px-3.5 rounded-xl border border-[#0E7490]/35 bg-[#0E7490]/10 hover:bg-[#0E7490]/20 text-xs font-bold text-[#0E7490] cursor-pointer"
-                        >
-                          Actualizar
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveMenuPrice(item)}
+                            className="min-h-12 px-3.5 rounded-xl border border-[#0E7490]/35 bg-[#0E7490]/10 hover:bg-[#0E7490]/20 text-xs font-bold text-[#0E7490] cursor-pointer"
+                          >
+                            Actualizar
+                          </button>
+                          {confirmingDeleteMenuId === item.id ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteMenuItem(item)}
+                                className="min-h-12 px-3 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold cursor-pointer"
+                              >
+                                Confirmar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmingDeleteMenuId(null)}
+                                className="min-h-12 px-2.5 rounded-xl border border-[#E5DFD3] bg-white text-xs font-bold text-[#0F2A36] cursor-pointer"
+                              >
+                                No
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={`Eliminar ${item.name}`}
+                              onClick={() => setConfirmingDeleteMenuId(item.id)}
+                              className="min-h-12 min-w-12 px-2.5 rounded-xl border border-[#B91C1C]/30 bg-white hover:bg-red-50 text-[#B91C1C] inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );

@@ -1,10 +1,12 @@
 import {
+  bsToUsd,
   calculateOrderBreakdown,
   calculatePaymentSummary,
   getOrdersForActiveShift,
   resolveIvaRate,
   roundMoney,
   summarizePaymentsByMethod,
+  usdToBs,
 } from '../domain/currency';
 import { formatTicketText, type TicketPayload } from '../domain/escpos';
 import {
@@ -14,12 +16,14 @@ import {
 import type {
   Comanda,
   ComandaStatus,
+  CustomerDirectoryEntry,
   CustomerFiscalInfo,
   Ingredient,
   InventoryMovement,
   MenuItem,
   Order,
   OrderItem,
+  PaymentCurrency,
   PaymentEntry,
   PosState,
   PreFacturaSnapshot,
@@ -27,6 +31,7 @@ import type {
   PrintStatus,
   PrinterConfig,
   Shift,
+  ShiftExpense,
   UserProfile,
   VoidDisposition,
 } from '../types/pos';
@@ -84,9 +89,26 @@ export interface PosRepository {
     orderId: string,
     customerFiscal: CustomerFiscalInfo | null,
   ): Promise<Order>;
+  updateOrderAdjustments(
+    orderId: string,
+    adjustments: { discountUsd?: number; discountReason?: string; tipUsd?: number },
+  ): Promise<Order>;
+  moveOrderToLocation(fromLocationId: string, toLocationId: string): Promise<Order>;
+  mergeOrders(sourceLocationId: string, targetLocationId: string): Promise<Order>;
   settleOrder(orderId: string, payments: PaymentEntry[]): Promise<Order>;
   openShift(userId: string): Promise<Shift>;
-  closeShift(userId: string, notes?: string): Promise<CloseShiftResult>;
+  updateShiftOpeningCash(openingCashUsd: number, openingCashBs: number): Promise<Shift>;
+  addShiftExpense(input: {
+    description: string;
+    currency: PaymentCurrency;
+    amountNative: number;
+    createdBy: string;
+  }): Promise<Shift>;
+  closeShift(
+    userId: string,
+    notes?: string,
+    countedCash?: { countedCashUsd?: number; countedCashBs?: number },
+  ): Promise<CloseShiftResult>;
   adjustIngredientStock(
     ingredientId: string,
     delta: number,
@@ -96,6 +118,7 @@ export interface PosRepository {
   ): Promise<Ingredient>;
   saveIngredient(ingredient: Omit<Ingredient, 'id'> & { id?: string }): Promise<Ingredient>;
   saveMenuItem(item: Omit<MenuItem, 'id'> & { id?: string }): Promise<MenuItem>;
+  deleteMenuItem(menuItemId: string): Promise<void>;
   toggleMenuOutOfStock(menuItemId: string, outOfStock?: boolean): Promise<MenuItem>;
   updateExchangeRate(rate: number, source?: string): Promise<void>;
   updateIvaRate(ivaRate: number): Promise<void>;
@@ -138,6 +161,43 @@ function normalizeCustomerFiscal(
     ...(phone ? { phone } : {}),
     ...(address ? { address } : {}),
   };
+}
+
+export function buildCustomerDirectoryEntry(
+  cf: CustomerFiscalInfo | null | undefined,
+  nowIso: string,
+): CustomerDirectoryEntry | null {
+  const normalized = normalizeCustomerFiscal(cf);
+  if (!normalized?.docId || !normalized?.name) {
+    return null;
+  }
+  const slug = normalized.docId
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '')
+    .slice(0, 48);
+  if (!slug) {
+    return null;
+  }
+  return {
+    id: `cust-${slug}`,
+    docId: normalized.docId,
+    name: normalized.name,
+    ...(normalized.phone ? { phone: normalized.phone } : {}),
+    ...(normalized.address ? { address: normalized.address } : {}),
+    updatedAt: nowIso,
+  };
+}
+
+function upsertCustomerList(
+  existing: CustomerDirectoryEntry[] | undefined,
+  entry: CustomerDirectoryEntry | null,
+): CustomerDirectoryEntry[] {
+  const list = existing ?? [];
+  if (!entry) return list;
+  const exists = list.some((c) => c.id === entry.id);
+  return exists
+    ? list.map((c) => (c.id === entry.id ? entry : c))
+    : [...list, entry];
 }
 
 function createId(prefix: string): string {
@@ -445,6 +505,7 @@ export class LocalPosRepository implements PosRepository {
       updatedOrderItems,
       this.state.settings.exchangeRate,
       activeIvaRate,
+      { discountUsd: order.discountUsd, tipUsd: order.tipUsd },
     );
 
     const normalizedFiscal =
@@ -550,11 +611,13 @@ export class LocalPosRepository implements PosRepository {
       ? [...this.state.orders, updatedOrder]
       : this.state.orders.map((o) => (o.id === updatedOrder.id ? updatedOrder : o));
 
+    const directoryEntry = buildCustomerDirectoryEntry(normalizedFiscal, nowIso);
     this.commit({
       ...this.state,
       locations: updatedLocations,
       ingredients: updatedIngredients,
       orders: updatedOrders,
+      customers: upsertCustomerList(this.state.customers, directoryEntry),
       comandas: createdComanda ? [...this.state.comandas, createdComanda] : this.state.comandas,
       movements:
         newMovements.length > 0
@@ -759,6 +822,7 @@ export class LocalPosRepository implements PosRepository {
       updatedItems,
       this.state.settings.exchangeRate,
       resolveIvaRate(this.state.settings.ivaRate),
+      { discountUsd: order.discountUsd, tipUsd: order.tipUsd },
     );
 
     const updatedOrder: Order = {
@@ -854,6 +918,7 @@ export class LocalPosRepository implements PosRepository {
     if (!order) {
       throw new Error(`Orden no encontrada: ${orderId}`);
     }
+    const nowIso = new Date().toISOString();
     const normalized = normalizeCustomerFiscal(customerFiscal);
     const updatedOrder: Order = {
       ...order,
@@ -867,11 +932,237 @@ export class LocalPosRepository implements PosRepository {
           }
         : {}),
     };
+    const directoryEntry = buildCustomerDirectoryEntry(normalized, nowIso);
+    this.commit({
+      ...this.state,
+      orders: this.state.orders.map((o) => (o.id === orderId ? updatedOrder : o)),
+      customers: upsertCustomerList(this.state.customers, directoryEntry),
+    });
+    return updatedOrder;
+  }
+
+  async updateOrderAdjustments(
+    orderId: string,
+    adjustments: { discountUsd?: number; discountReason?: string; tipUsd?: number },
+  ): Promise<Order> {
+    const order = this.state.orders.find((o) => o.id === orderId);
+    if (!order) {
+      throw new Error(`Orden no encontrada: ${orderId}`);
+    }
+    if (order.status === 'cerrada') {
+      throw new Error('No se pueden modificar ajustes de una orden ya cerrada');
+    }
+
+    const rate = this.state.settings.exchangeRate;
+    const ivaRate = resolveIvaRate(this.state.settings.ivaRate);
+    const discountUsd =
+      adjustments.discountUsd !== undefined
+        ? Math.max(0, roundMoney(adjustments.discountUsd))
+        : order.discountUsd ?? 0;
+    const tipUsd =
+      adjustments.tipUsd !== undefined
+        ? Math.max(0, roundMoney(adjustments.tipUsd))
+        : order.tipUsd ?? 0;
+    const discountReason =
+      discountUsd > 0
+        ? (adjustments.discountReason ?? order.discountReason ?? '').trim() || undefined
+        : undefined;
+
+    const breakdown = calculateOrderBreakdown(order.items, rate, ivaRate, {
+      discountUsd,
+      tipUsd,
+    });
+
+    const updatedOrder: Order = {
+      ...order,
+      subtotalUsd: breakdown.subtotalUsd,
+      discountUsd: breakdown.discountUsd > 0 ? breakdown.discountUsd : 0,
+      ...(discountReason ? { discountReason } : { discountReason: undefined }),
+      tipUsd: breakdown.tipUsd > 0 ? breakdown.tipUsd : 0,
+      ivaRate: breakdown.ivaRate,
+      ivaUsd: breakdown.ivaUsd,
+      ivaBs: breakdown.ivaBs,
+      totalUsd: breakdown.totalUsd,
+      totalBs: breakdown.totalBs,
+      exchangeRate: rate,
+    };
+
     this.commit({
       ...this.state,
       orders: this.state.orders.map((o) => (o.id === orderId ? updatedOrder : o)),
     });
     return updatedOrder;
+  }
+
+  async moveOrderToLocation(fromLocationId: string, toLocationId: string): Promise<Order> {
+    if (fromLocationId === toLocationId) {
+      throw new Error('Selecciona una mesa o toldo diferente.');
+    }
+    const fromLoc = this.state.locations.find((l) => l.id === fromLocationId);
+    const toLoc = this.state.locations.find((l) => l.id === toLocationId);
+    if (!fromLoc || !toLoc) {
+      throw new Error('Ubicación no encontrada.');
+    }
+    if (toLoc.status !== 'libre') {
+      throw new Error(`${toLoc.label} ya está ocupada. Usa "Unir cuentas" si deseas combinarlas.`);
+    }
+    const order = this.state.orders.find(
+      (o) =>
+        o.status === 'abierta' &&
+        (o.id === fromLoc.activeOrderId || o.locationId === fromLoc.id),
+    );
+    if (!order) {
+      throw new Error(`${fromLoc.label} no tiene una orden abierta para mover.`);
+    }
+
+    const nowIso = new Date().toISOString();
+    const movedOrder: Order = {
+      ...order,
+      locationId: toLoc.id,
+      locationLabel: toLoc.label,
+      zone: toLoc.zone,
+    };
+    const updatedLocations = this.state.locations.map((loc) => {
+      if (loc.id === fromLoc.id) {
+        return {
+          ...loc,
+          status: 'libre' as const,
+          activeOrderId: null,
+          kitchenReadyAlert: false,
+          preFacturaReady: false,
+          pendingSync: false,
+          updatedAt: nowIso,
+        };
+      }
+      if (loc.id === toLoc.id) {
+        return {
+          ...loc,
+          status: fromLoc.status,
+          activeOrderId: movedOrder.id,
+          kitchenReadyAlert: Boolean(fromLoc.kitchenReadyAlert),
+          preFacturaReady: Boolean(fromLoc.preFacturaReady),
+          pendingSync: Boolean(fromLoc.pendingSync),
+          updatedAt: nowIso,
+        };
+      }
+      return loc;
+    });
+    const updatedComandas = this.state.comandas.map((c) =>
+      c.orderId === movedOrder.id
+        ? {
+            ...c,
+            locationId: toLoc.id,
+            locationLabel: toLoc.label,
+            zone: toLoc.zone,
+            updatedAt: nowIso,
+          }
+        : c,
+    );
+
+    this.commit({
+      ...this.state,
+      orders: this.state.orders.map((o) => (o.id === movedOrder.id ? movedOrder : o)),
+      locations: updatedLocations,
+      comandas: updatedComandas,
+    });
+    return movedOrder;
+  }
+
+  async mergeOrders(sourceLocationId: string, targetLocationId: string): Promise<Order> {
+    if (sourceLocationId === targetLocationId) {
+      throw new Error('Selecciona una ubicación diferente para unir.');
+    }
+    const sourceLoc = this.state.locations.find((l) => l.id === sourceLocationId);
+    const targetLoc = this.state.locations.find((l) => l.id === targetLocationId);
+    if (!sourceLoc || !targetLoc) {
+      throw new Error('Ubicación no encontrada.');
+    }
+    const sourceOrder = this.state.orders.find(
+      (o) =>
+        o.status === 'abierta' &&
+        (o.id === sourceLoc.activeOrderId || o.locationId === sourceLoc.id),
+    );
+    const targetOrder = this.state.orders.find(
+      (o) =>
+        o.status === 'abierta' &&
+        (o.id === targetLoc.activeOrderId || o.locationId === targetLoc.id),
+    );
+    if (!sourceOrder || !targetOrder || sourceOrder.id === targetOrder.id) {
+      throw new Error('Ambas ubicaciones deben tener cuentas abiertas para unirlas.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const rate = this.state.settings.exchangeRate;
+    const ivaRate = resolveIvaRate(this.state.settings.ivaRate);
+    const combinedItems = [...targetOrder.items, ...sourceOrder.items];
+    const combinedDiscount = roundMoney(
+      (targetOrder.discountUsd ?? 0) + (sourceOrder.discountUsd ?? 0),
+    );
+    const combinedTip = roundMoney((targetOrder.tipUsd ?? 0) + (sourceOrder.tipUsd ?? 0));
+    const breakdown = calculateOrderBreakdown(combinedItems, rate, ivaRate, {
+      discountUsd: combinedDiscount,
+      tipUsd: combinedTip,
+    });
+
+    const mergedOrder: Order = {
+      ...targetOrder,
+      items: combinedItems,
+      discountUsd: breakdown.discountUsd > 0 ? breakdown.discountUsd : 0,
+      tipUsd: breakdown.tipUsd > 0 ? breakdown.tipUsd : 0,
+      subtotalUsd: breakdown.subtotalUsd,
+      ivaRate: breakdown.ivaRate,
+      ivaUsd: breakdown.ivaUsd,
+      ivaBs: breakdown.ivaBs,
+      totalUsd: breakdown.totalUsd,
+      totalBs: breakdown.totalBs,
+      exchangeRate: rate,
+      customerFiscal: targetOrder.customerFiscal ?? sourceOrder.customerFiscal ?? null,
+    };
+
+    const updatedLocations = this.state.locations.map((loc) => {
+      if (loc.id === sourceLoc.id) {
+        return {
+          ...loc,
+          status: 'libre' as const,
+          activeOrderId: null,
+          kitchenReadyAlert: false,
+          preFacturaReady: false,
+          pendingSync: false,
+          updatedAt: nowIso,
+        };
+      }
+      if (loc.id === targetLoc.id) {
+        return {
+          ...loc,
+          activeOrderId: mergedOrder.id,
+          updatedAt: nowIso,
+        };
+      }
+      return loc;
+    });
+
+    const updatedComandas = this.state.comandas.map((c) =>
+      c.orderId === sourceOrder.id
+        ? {
+            ...c,
+            orderId: mergedOrder.id,
+            locationId: targetLoc.id,
+            locationLabel: targetLoc.label,
+            zone: targetLoc.zone,
+            updatedAt: nowIso,
+          }
+        : c,
+    );
+
+    this.commit({
+      ...this.state,
+      orders: this.state.orders
+        .filter((o) => o.id !== sourceOrder.id)
+        .map((o) => (o.id === mergedOrder.id ? mergedOrder : o)),
+      locations: updatedLocations,
+      comandas: updatedComandas,
+    });
+    return mergedOrder;
   }
 
   async settleOrder(orderId: string, payments: PaymentEntry[]): Promise<Order> {
@@ -885,7 +1176,10 @@ export class LocalPosRepository implements PosRepository {
 
     const rate = this.state.settings.exchangeRate;
     const ivaRate = resolveIvaRate(this.state.settings.ivaRate);
-    const breakdown = calculateOrderBreakdown(order.items, rate, ivaRate);
+    const breakdown = calculateOrderBreakdown(order.items, rate, ivaRate, {
+      discountUsd: order.discountUsd,
+      tipUsd: order.tipUsd,
+    });
     const summary = calculatePaymentSummary(breakdown.totalUsd, payments, rate);
     if (!summary.isSettled) {
       throw new Error(
@@ -999,7 +1293,72 @@ export class LocalPosRepository implements PosRepository {
     return shift;
   }
 
-  async closeShift(userId: string, notes?: string): Promise<CloseShiftResult> {
+  async updateShiftOpeningCash(openingCashUsd: number, openingCashBs: number): Promise<Shift> {
+    const openShift = this.state.shifts.find((s) => s.status === 'abierto');
+    if (!openShift) {
+      throw new Error('No hay ningún turno abierto.');
+    }
+    const cleanUsd = Math.max(0, roundMoney(Number.isFinite(openingCashUsd) ? openingCashUsd : 0));
+    const cleanBs = Math.max(0, roundMoney(Number.isFinite(openingCashBs) ? openingCashBs : 0));
+    const updatedShift: Shift = {
+      ...openShift,
+      openingCashUsd: cleanUsd,
+      openingCashBs: cleanBs,
+    };
+    this.commit({
+      ...this.state,
+      shifts: this.state.shifts.map((s) => (s.id === updatedShift.id ? updatedShift : s)),
+    });
+    return updatedShift;
+  }
+
+  async addShiftExpense(input: {
+    description: string;
+    currency: PaymentCurrency;
+    amountNative: number;
+    createdBy: string;
+  }): Promise<Shift> {
+    const openShift = this.state.shifts.find((s) => s.status === 'abierto');
+    if (!openShift) {
+      throw new Error('No hay ningún turno abierto.');
+    }
+    const desc = input.description.trim();
+    if (!desc) {
+      throw new Error('Describe el motivo del gasto o retiro.');
+    }
+    if (!Number.isFinite(input.amountNative) || input.amountNative <= 0) {
+      throw new Error('El monto del gasto debe ser mayor que 0.');
+    }
+    const rate = this.state.settings.exchangeRate;
+    const amountNative = roundMoney(input.amountNative);
+    const amountUsd = input.currency === 'USD' ? amountNative : bsToUsd(amountNative, rate);
+    const amountBs = input.currency === 'VES' ? amountNative : usdToBs(amountNative, rate);
+    const expense: ShiftExpense = {
+      id: createId('exp'),
+      description: desc.slice(0, 120),
+      currency: input.currency,
+      amountNative,
+      amountUsd,
+      amountBs,
+      createdAt: new Date().toISOString(),
+      createdBy: input.createdBy,
+    };
+    const updatedShift: Shift = {
+      ...openShift,
+      expenses: [...(openShift.expenses ?? []), expense],
+    };
+    this.commit({
+      ...this.state,
+      shifts: this.state.shifts.map((s) => (s.id === updatedShift.id ? updatedShift : s)),
+    });
+    return updatedShift;
+  }
+
+  async closeShift(
+    userId: string,
+    notes?: string,
+    countedCash?: { countedCashUsd?: number; countedCashBs?: number },
+  ): Promise<CloseShiftResult> {
     const openShift = this.state.shifts.find((s) => s.status === 'abierto');
     if (!openShift) {
       throw new Error('No hay ningún turno abierto para cerrar');
@@ -1018,6 +1377,14 @@ export class LocalPosRepository implements PosRepository {
       closedAt: nowIso,
       closedBy: userId,
       exchangeRateAtClose: this.state.settings.exchangeRate,
+      ...(countedCash?.countedCashUsd !== undefined &&
+      Number.isFinite(countedCash.countedCashUsd)
+        ? { countedCashUsd: Math.max(0, roundMoney(countedCash.countedCashUsd)) }
+        : {}),
+      ...(countedCash?.countedCashBs !== undefined &&
+      Number.isFinite(countedCash.countedCashBs)
+        ? { countedCashBs: Math.max(0, roundMoney(countedCash.countedCashBs)) }
+        : {}),
       notes,
       ordersCount: shiftOrders.length,
       totalSalesUsd: roundMoney(
@@ -1143,6 +1510,17 @@ export class LocalPosRepository implements PosRepository {
     return saved;
   }
 
+  async deleteMenuItem(menuItemId: string): Promise<void> {
+    const exists = this.state.menu.some((entry) => entry.id === menuItemId);
+    if (!exists) {
+      throw new Error(`Producto no encontrado: ${menuItemId}`);
+    }
+    this.commit({
+      ...this.state,
+      menu: this.state.menu.filter((entry) => entry.id !== menuItemId),
+    });
+  }
+
   async toggleMenuOutOfStock(
     menuItemId: string,
     outOfStock?: boolean,
@@ -1179,7 +1557,10 @@ export class LocalPosRepository implements PosRepository {
       if (order.status === 'cerrada') {
         return order;
       }
-      const breakdown = calculateOrderBreakdown(order.items, rate, ivaRate);
+      const breakdown = calculateOrderBreakdown(order.items, rate, ivaRate, {
+        discountUsd: order.discountUsd,
+        tipUsd: order.tipUsd,
+      });
       return {
         ...order,
         exchangeRate: rate,
@@ -1216,7 +1597,10 @@ export class LocalPosRepository implements PosRepository {
       if (order.status === 'cerrada') {
         return order;
       }
-      const breakdown = calculateOrderBreakdown(order.items, exchangeRate, normalizedRate);
+      const breakdown = calculateOrderBreakdown(order.items, exchangeRate, normalizedRate, {
+        discountUsd: order.discountUsd,
+        tipUsd: order.tipUsd,
+      });
       return {
         ...order,
         subtotalUsd: breakdown.subtotalUsd,
@@ -1306,7 +1690,10 @@ export class LocalPosRepository implements PosRepository {
       order.status === 'cerrada'
         ? resolveIvaRate(order.ivaRate)
         : resolveIvaRate(this.state.settings.ivaRate);
-    const breakdown = calculateOrderBreakdown(order.items, rate, ivaRate);
+    const breakdown = calculateOrderBreakdown(order.items, rate, ivaRate, {
+      discountUsd: order.discountUsd,
+      tipUsd: order.tipUsd,
+    });
     const activeItems = order.items
       .filter((item) => !item.voided)
       .map((item) => ({

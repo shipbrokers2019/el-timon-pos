@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronUp, Save, UserRound } from 'lucide-react';
-import type { CustomerFiscalInfo } from '../types/pos';
+import { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, ChevronDown, ChevronUp, Save, Sparkles, UserRound } from 'lucide-react';
+import { usePos } from '../store/PosProvider';
+import type { CustomerDirectoryEntry, CustomerFiscalInfo } from '../types/pos';
 
 interface CustomerFiscalFormProps {
   value?: CustomerFiscalInfo | null;
@@ -26,6 +27,7 @@ export function CustomerFiscalForm({
   compact = false,
   autoExpandWhenFilled = false,
 }: CustomerFiscalFormProps) {
+  const { state } = usePos();
   const [name, setName] = useState(value?.name ?? '');
   const [docId, setDocId] = useState(value?.docId ?? '');
   const [phone, setPhone] = useState(value?.phone ?? '');
@@ -36,6 +38,50 @@ export function CustomerFiscalForm({
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [hideSuggestions, setHideSuggestions] = useState(false);
+
+  const suggestions = useMemo<CustomerDirectoryEntry[]>(() => {
+    const customers = state.customers ?? [];
+    if (hideSuggestions || customers.length === 0) return [];
+    const docQuery = docId.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    const nameQuery = name.trim().toLowerCase();
+    if (docQuery.length < 2 && nameQuery.length < 2) return [];
+    return customers
+      .filter((entry) => {
+        const entryDoc = entry.docId.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const entryName = entry.name.toLowerCase();
+        // Don't show exact match if all fields are already filled identically
+        if (
+          entry.docId.trim() === docId.trim() &&
+          entry.name.trim() === name.trim() &&
+          (entry.phone ?? '') === phone.trim() &&
+          (entry.address ?? '') === address.trim()
+        ) {
+          return false;
+        }
+        const matchesDoc = docQuery.length >= 2 && entryDoc.includes(docQuery);
+        const matchesName = nameQuery.length >= 2 && entryName.includes(nameQuery);
+        return matchesDoc || matchesName;
+      })
+      .slice(0, 4);
+  }, [address, docId, hideSuggestions, name, phone, state.customers]);
+
+  const applySuggestion = (entry: CustomerDirectoryEntry) => {
+    setHideSuggestions(true);
+    setSavedNotice(false);
+    setSaveError(null);
+    const next: CustomerFiscalInfo = {
+      name: entry.name,
+      docId: entry.docId,
+      phone: entry.phone ?? '',
+      address: entry.address ?? '',
+    };
+    setName(next.name ?? '');
+    setDocId(next.docId ?? '');
+    setPhone(next.phone ?? '');
+    setAddress(next.address ?? '');
+    onChange?.(next);
+  };
 
   useEffect(() => {
     setName(value?.name ?? '');
@@ -53,6 +99,7 @@ export function CustomerFiscalForm({
   const emitChange = (patch: Partial<CustomerFiscalInfo>) => {
     setSavedNotice(false);
     setSaveError(null);
+    setHideSuggestions(false);
     const next: CustomerFiscalInfo = {
       name: patch.name !== undefined ? patch.name : name,
       docId: patch.docId !== undefined ? patch.docId : docId,
@@ -126,6 +173,28 @@ export function CustomerFiscalForm({
 
       {expanded && (
         <div className="px-3.5 pb-3.5 pt-2 border-t border-[#E5DFD3] space-y-2.5 bg-white">
+          {suggestions.length > 0 && (
+            <div className="rounded-lg border border-[#0E7490]/30 bg-[#0E7490]/5 p-2 space-y-1">
+              <p className="text-[11px] font-bold text-[#0E7490] inline-flex items-center gap-1">
+                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                <span>Clientes registrados (toca para autocompletar)</span>
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {suggestions.map((entry) => (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    onClick={() => applySuggestion(entry)}
+                    className="px-2.5 py-1.5 rounded-lg bg-white border border-[#0E7490]/35 hover:bg-[#0E7490] hover:text-white text-left text-[11px] font-bold text-[#0F2A36] transition-colors cursor-pointer"
+                  >
+                    <span>{entry.name}</span>{' '}
+                    <span className="opacity-75 tabular-nums">({entry.docId})</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
               <label
