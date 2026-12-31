@@ -1447,11 +1447,15 @@ export class FirebasePosRepository implements PosRepository {
       );
     }
     try {
-      await withTimeout(batch.commit(), 4000, 'moveOrder');
+      await withTimeout(batch.commit(), 5000, 'moveOrder');
     } catch (err) {
       if (typeof console !== 'undefined') {
-        console.warn('[FirebasePosRepository] moveOrder sync deferred/failed:', err);
+        console.warn('[FirebasePosRepository] moveOrder sync failed:', err);
       }
+      void this.refreshFromCloud();
+      throw err instanceof Error
+        ? err
+        : new Error('No se pudo sincronizar el cambio de mesa con la nube.');
     }
 
     for (const comanda of state.comandas) {
@@ -1486,7 +1490,25 @@ export class FirebasePosRepository implements PosRepository {
     const nowIso = new Date().toISOString();
 
     const batch = writeBatch(this.db);
-    batch.set(doc(this.db, 'orders', merged.id), stripUndefined(merged), { merge: true });
+    batch.set(
+      doc(this.db, 'orders', merged.id),
+      stripUndefined({
+        items: merged.items,
+        subtotalUsd: merged.subtotalUsd,
+        ivaRate: merged.ivaRate,
+        ivaUsd: merged.ivaUsd,
+        ivaBs: merged.ivaBs,
+        discountUsd: merged.discountUsd ?? 0,
+        ...(merged.discountReason !== undefined ? { discountReason: merged.discountReason } : {}),
+        tipUsd: merged.tipUsd ?? 0,
+        totalUsd: merged.totalUsd,
+        totalBs: merged.totalBs,
+        exchangeRate: merged.exchangeRate,
+        customerFiscal: merged.customerFiscal ?? null,
+        updatedAt: nowIso,
+      }),
+      { merge: true },
+    );
     batch.set(
       doc(this.db, 'locations', sourceLocationId),
       {
@@ -1511,11 +1533,15 @@ export class FirebasePosRepository implements PosRepository {
       batch.delete(doc(this.db, 'orders', prevSourceOrderId));
     }
     try {
-      await withTimeout(batch.commit(), 4000, 'mergeOrders');
+      await withTimeout(batch.commit(), 5000, 'mergeOrders');
     } catch (err) {
       if (typeof console !== 'undefined') {
-        console.warn('[FirebasePosRepository] mergeOrders sync deferred/failed:', err);
+        console.warn('[FirebasePosRepository] mergeOrders sync failed:', err);
       }
+      void this.refreshFromCloud();
+      throw err instanceof Error
+        ? err
+        : new Error('No se pudo sincronizar la unión de cuentas con la nube.');
     }
 
     for (const comanda of state.comandas) {

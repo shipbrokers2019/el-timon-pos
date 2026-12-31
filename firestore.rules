@@ -774,8 +774,9 @@ service cloud.firestore {
 
     // Mesonero location updates:
     // - Only operational fields allowed (never zone, number, label, id, preFacturaReady).
-    // - May free an 'ocupada' source location to 'libre' (with activeOrderId: null) when
-    //   moving/merging an open order; otherwise cannot swap activeOrderId on an occupied location.
+    // - May free an 'ocupada' or 'por_cobrar' source location to 'libre' (with activeOrderId: null)
+    //   and occupy a 'libre' destination as 'ocupada' or 'por_cobrar' when moving/merging an open order;
+    //   otherwise cannot swap activeOrderId on an occupied location.
     function isValidMesoneroLocationUpdate() {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       let prevStatus = resource.data.status;
@@ -786,8 +787,8 @@ service cloud.firestore {
       return changed.hasOnly(['status', 'activeOrderId', 'pendingSync', 'kitchenReadyAlert', 'updatedAt']) &&
         (
           (prevStatus == 'libre' && nextStatus == 'libre' && !hasOrder) ||
-          (prevStatus == 'libre' && nextStatus == 'ocupada' && hasOrder) ||
-          (prevStatus == 'ocupada' && nextStatus == 'libre' && !hasOrder) ||
+          (prevStatus == 'libre' && nextStatus in ['ocupada', 'por_cobrar'] && hasOrder) ||
+          (prevStatus in ['ocupada', 'por_cobrar'] && nextStatus == 'libre' && !hasOrder) ||
           (prevStatus == 'ocupada' && nextStatus in ['ocupada', 'por_cobrar'] &&
             (!hadOrder || (hasOrder && request.resource.data.activeOrderId == resource.data.activeOrderId))) ||
           (prevStatus == 'por_cobrar' && nextStatus in ['por_cobrar', 'ocupada'] &&
@@ -920,6 +921,60 @@ service cloud.firestore {
           isValidCustomerFiscal(request.resource.data.customerFiscal));
     }
 
+    // Open-order move update (mesonero & caja_admin):
+    // - Strictly scoped to location fields (`locationId`, `locationLabel`, `zone`) and optional `updatedAt`
+    //   so untouched legacy fields on existing open orders cannot cause false permission-denied when moving.
+    // - Role-level payment guard for mesonero (`payments.size() == 0`) is enforced in `canUpdateOrder`.
+    function isValidOpenOrderMoveUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return resource.data.status == 'abierta' &&
+        request.resource.data.status == 'abierta' &&
+        changed.hasOnly(['locationId', 'locationLabel', 'zone', 'updatedAt']) &&
+        changed.hasAny(['locationId']) &&
+        'locationId' in request.resource.data &&
+        isValidString(request.resource.data.locationId, 1, 64) &&
+        isOptionalString(request.resource.data, 'locationLabel', 1, 40) &&
+        (!('zone' in request.resource.data) || isValidZone(request.resource.data.zone)) &&
+        isOptionalTimestampOrIso(request.resource.data, 'updatedAt');
+    }
+
+    // Admin order merge update (abierta -> abierta):
+    // - Strictly scoped to merged items, financial totals, customerFiscal & updatedAt
+    //   so untouched legacy fields on existing open orders cannot block merging open orders.
+    function isValidAdminOrderMergeUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let coreOk = resource.data.status == 'abierta' &&
+        request.resource.data.status == 'abierta' &&
+        isValidAdminOrderUpdate() &&
+        changed.hasOnly([
+          'items', 'subtotalUsd', 'ivaRate', 'ivaUsd', 'ivaBs',
+          'discountUsd', 'discountReason', 'tipUsd',
+          'totalUsd', 'totalBs', 'exchangeRate',
+          'customerFiscal', 'updatedAt'
+        ]) &&
+        request.resource.data.items is list &&
+        request.resource.data.items.size() <= 200 &&
+        (request.resource.data.items.size() == 0 || request.resource.data.items[0] is map);
+
+      let amountsOk = isValidNumberRange(request.resource.data.totalUsd, 0, 100000) &&
+        (!changed.hasAny(['subtotalUsd']) || isOptionalNumberRange(request.resource.data, 'subtotalUsd', 0, 100000)) &&
+        (!changed.hasAny(['ivaRate']) || isOptionalNumberRange(request.resource.data, 'ivaRate', 0, 1)) &&
+        (!changed.hasAny(['ivaUsd']) || isOptionalNumberRange(request.resource.data, 'ivaUsd', 0, 100000)) &&
+        (!changed.hasAny(['ivaBs']) || isOptionalNumberRange(request.resource.data, 'ivaBs', 0, 1000000000)) &&
+        isOptionalNumberRange(request.resource.data, 'discountUsd', 0, 100000) &&
+        isNullableString(request.resource.data, 'discountReason', 0, 200) &&
+        isOptionalNumberRange(request.resource.data, 'tipUsd', 0, 100000) &&
+        (!changed.hasAny(['totalBs']) || isOptionalNumberRange(request.resource.data, 'totalBs', 0, 1000000000)) &&
+        (!changed.hasAny(['exchangeRate']) || !('exchangeRate' in request.resource.data) || request.resource.data.exchangeRate == null ||
+          (request.resource.data.exchangeRate is number && request.resource.data.exchangeRate > 0 && request.resource.data.exchangeRate <= 1000000)) &&
+        (!('customerFiscal' in request.resource.data) ||
+          request.resource.data.customerFiscal == null ||
+          isValidCustomerFiscal(request.resource.data.customerFiscal)) &&
+        isOptionalTimestampOrIso(request.resource.data, 'updatedAt');
+
+      return coreOk && amountsOk;
+    }
+
     // Admin order pre-factura fast-path update (abierta -> abierta):
     // - Strictly scoped to `preFactura` (and optional `customerFiscal` / `updatedAt`)
     //   so untouched legacy fields on existing open orders cannot cause false
@@ -1039,6 +1094,8 @@ service cloud.firestore {
       let role = currentStationRole();
       return (role == 'caja_admin' || role == 'mesonero') && (
         isValidCustomerFiscalOnlyOrderUpdate() ||
+        ((role == 'caja_admin' || (role == 'mesonero' && resource.data.payments.size() == 0 && request.resource.data.payments.size() == 0)) && isValidOpenOrderMoveUpdate()) ||
+        (role == 'caja_admin' && isValidAdminOrderMergeUpdate()) ||
         (role == 'caja_admin' && isValidAdminOrderSettleUpdate()) ||
         (role == 'caja_admin' && isValidAdminOrderPreFacturaUpdate()) ||
         (
