@@ -848,17 +848,26 @@ service cloud.firestore {
 
     // Mesonero append-only item update (plus open-order move/merge location fields):
     // - Cannot shrink item list, drop totalUsd, or overwrite boundary items.
+    // - Self-contained bounded safety checks so untouched legacy fields on existing
+    //   open orders can never block Mesonero Round 2 / Round 3 appends.
     function isValidMesoneroOrderAppendUpdate(changed) {
       let prevItems = resource.data.items;
       let nextItems = request.resource.data.items;
 
-      return changed.hasOnly([
+      let coreOk = changed.hasOnly([
           'locationId', 'locationLabel', 'zone',
           'items', 'subtotalUsd', 'ivaRate', 'ivaUsd', 'ivaBs',
           'totalUsd', 'totalBs', 'exchangeRate',
           'customerFiscal',
           'updatedAt', 'pendingSync', 'waiterId', 'waiterName'
         ]) &&
+        nextItems is list &&
+        nextItems.size() <= 200 &&
+        (nextItems.size() == 0 || nextItems[0] is map) &&
+        isValidNumberRange(request.resource.data.totalUsd, 0, 100000) &&
+        (!('customerFiscal' in request.resource.data) ||
+          request.resource.data.customerFiscal == null ||
+          isValidCustomerFiscal(request.resource.data.customerFiscal)) &&
         // Append-only item protection: cannot shrink item list, drop totalUsd, or overwrite boundary items
         nextItems.size() >= prevItems.size() &&
         request.resource.data.totalUsd >= resource.data.totalUsd &&
@@ -866,6 +875,23 @@ service cloud.firestore {
           nextItems[0] == prevItems[0] &&
           nextItems[prevItems.size() - 1] == prevItems[prevItems.size() - 1]
         ));
+
+      let changedFieldsOk = (!changed.hasAny(['locationId']) || isValidString(request.resource.data.locationId, 1, 64)) &&
+        (!changed.hasAny(['locationLabel']) || isOptionalString(request.resource.data, 'locationLabel', 1, 40)) &&
+        (!changed.hasAny(['zone']) || !('zone' in request.resource.data) || isValidZone(request.resource.data.zone)) &&
+        (!changed.hasAny(['subtotalUsd']) || isOptionalNumberRange(request.resource.data, 'subtotalUsd', 0, 100000)) &&
+        (!changed.hasAny(['ivaRate']) || isOptionalNumberRange(request.resource.data, 'ivaRate', 0, 1)) &&
+        (!changed.hasAny(['ivaUsd']) || isOptionalNumberRange(request.resource.data, 'ivaUsd', 0, 100000)) &&
+        (!changed.hasAny(['ivaBs']) || isOptionalNumberRange(request.resource.data, 'ivaBs', 0, 1000000000)) &&
+        (!changed.hasAny(['totalBs']) || isOptionalNumberRange(request.resource.data, 'totalBs', 0, 1000000000)) &&
+        (!changed.hasAny(['exchangeRate']) || !('exchangeRate' in request.resource.data) || request.resource.data.exchangeRate == null ||
+          (request.resource.data.exchangeRate is number && request.resource.data.exchangeRate > 0 && request.resource.data.exchangeRate <= 1000000)) &&
+        (!changed.hasAny(['updatedAt']) || isOptionalTimestampOrIso(request.resource.data, 'updatedAt')) &&
+        (!changed.hasAny(['pendingSync']) || isOptionalBool(request.resource.data, 'pendingSync')) &&
+        (!changed.hasAny(['waiterId']) || isNullableString(request.resource.data, 'waiterId', 0, 128)) &&
+        (!changed.hasAny(['waiterName']) || isNullableString(request.resource.data, 'waiterName', 0, 60));
+
+      return coreOk && changedFieldsOk;
     }
 
     // Mesonero order updates (non-fiscal-only):
@@ -1095,14 +1121,14 @@ service cloud.firestore {
       return (role == 'caja_admin' || role == 'mesonero') && (
         isValidCustomerFiscalOnlyOrderUpdate() ||
         ((role == 'caja_admin' || (role == 'mesonero' && resource.data.payments.size() == 0 && request.resource.data.payments.size() == 0)) && isValidOpenOrderMoveUpdate()) ||
+        (role == 'mesonero' && isValidMesoneroOrderUpdate()) ||
         (role == 'caja_admin' && isValidAdminOrderMergeUpdate()) ||
         (role == 'caja_admin' && isValidAdminOrderSettleUpdate()) ||
         (role == 'caja_admin' && isValidAdminOrderPreFacturaUpdate()) ||
         (
-          isValidOrder(request.resource.data, orderId) && (
-            (role == 'caja_admin' && isValidAdminOrderUpdate()) ||
-            (role == 'mesonero' && isValidMesoneroOrderUpdate())
-          )
+          isValidOrder(request.resource.data, orderId) &&
+          role == 'caja_admin' &&
+          isValidAdminOrderUpdate()
         )
       );
     }

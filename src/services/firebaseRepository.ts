@@ -1049,7 +1049,9 @@ export class FirebasePosRepository implements PosRepository {
   }
 
   async submitComanda(input: SubmitComandaInput): Promise<SubmitComandaResult> {
-    const prevMovIds = new Set(this.local.getState().movements.map((m) => m.id));
+    const prevState = this.local.getState();
+    const prevMovIds = new Set(prevState.movements.map((m) => m.id));
+    const prevOrderIds = new Set(prevState.orders.map((o) => o.id));
     const result = await this.local.submitComanda(input);
 
     // Defer remote persistence when explicitly offline; syncOfflineQueue() flushes on reconnect
@@ -1059,15 +1061,59 @@ export class FirebasePosRepository implements PosRepository {
 
     const state = this.local.getState();
     const location = state.locations.find((l) => l.id === input.locationId);
+    const nowIso = new Date().toISOString();
+    const isNewOrder = !prevOrderIds.has(result.order.id);
     const batch = writeBatch(this.db);
 
-    batch.set(doc(this.db, 'orders', result.order.id), stripUndefined(result.order), {
-      merge: true,
-    });
-    if (location) {
-      batch.set(doc(this.db, 'locations', location.id), stripUndefined(location), {
+    if (isNewOrder) {
+      batch.set(doc(this.db, 'orders', result.order.id), stripUndefined(result.order), {
         merge: true,
       });
+    } else {
+      batch.set(
+        doc(this.db, 'orders', result.order.id),
+        stripUndefined({
+          items: result.order.items,
+          subtotalUsd: result.order.subtotalUsd,
+          ivaRate: result.order.ivaRate,
+          ivaUsd: result.order.ivaUsd,
+          ivaBs: result.order.ivaBs,
+          totalUsd: result.order.totalUsd,
+          totalBs: result.order.totalBs,
+          exchangeRate: result.order.exchangeRate,
+          waiterId: result.order.waiterId,
+          waiterName: result.order.waiterName,
+          ...(result.order.customerFiscal !== undefined
+            ? {
+                customerFiscal: result.order.customerFiscal
+                  ? stripUndefined(result.order.customerFiscal)
+                  : null,
+              }
+            : {}),
+          updatedAt: nowIso,
+        }),
+        { merge: true },
+      );
+    }
+
+    if (location) {
+      if (this.isAdminWriter()) {
+        batch.set(doc(this.db, 'locations', location.id), stripUndefined(location), {
+          merge: true,
+        });
+      } else {
+        // Mesonero only updates allowed operational fields (never preFacturaReady/zone/label)
+        batch.set(
+          doc(this.db, 'locations', location.id),
+          {
+            status: 'ocupada',
+            activeOrderId: result.order.id,
+            pendingSync: Boolean(location.pendingSync),
+            updatedAt: nowIso,
+          },
+          { merge: true },
+        );
+      }
     }
     if (result.comanda) {
       batch.set(
@@ -1082,19 +1128,6 @@ export class FirebasePosRepository implements PosRepository {
         stripUndefined(result.printJob),
         { merge: true },
       );
-    }
-
-    if (result.order.customerFiscal?.docId?.trim()) {
-      const normalizedDocKey = result.order.customerFiscal.docId
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]/g, '');
-      const dirEntry = (state.customers ?? []).find((c) => c.id === normalizedDocKey);
-      if (dirEntry) {
-        batch.set(doc(this.db, 'customers', dirEntry.id), stripUndefined(dirEntry), {
-          merge: true,
-        });
-      }
     }
 
     if (this.isAdminWriter()) {
@@ -1119,6 +1152,23 @@ export class FirebasePosRepository implements PosRepository {
     }
 
     this.commitNonBlocking(batch.commit());
+
+    // Customer directory upsert runs independently so it can never abort a comanda batch
+    if (result.order.customerFiscal?.docId?.trim()) {
+      const normalizedDocKey = result.order.customerFiscal.docId
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '');
+      const dirEntry = (state.customers ?? []).find((c) => c.id === normalizedDocKey);
+      if (dirEntry) {
+        this.commitNonBlocking(
+          setDoc(doc(this.db, 'customers', dirEntry.id), stripUndefined(dirEntry), {
+            merge: true,
+          }),
+        );
+      }
+    }
+
     return result;
   }
 
