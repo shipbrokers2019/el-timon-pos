@@ -920,6 +920,25 @@ service cloud.firestore {
           isValidCustomerFiscal(request.resource.data.customerFiscal));
     }
 
+    // Admin order pre-factura fast-path update (abierta -> abierta):
+    // - Strictly scoped to `preFactura` (and optional `customerFiscal` / `updatedAt`)
+    //   so untouched legacy fields on existing open orders cannot cause false
+    //   permission-denied when caja_admin issues a pre-factura.
+    function isValidAdminOrderPreFacturaUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return resource.data.status == 'abierta' &&
+        request.resource.data.status == 'abierta' &&
+        changed.hasOnly(['preFactura', 'customerFiscal', 'updatedAt']) &&
+        changed.hasAny(['preFactura']) &&
+        'preFactura' in request.resource.data &&
+        request.resource.data.preFactura != null &&
+        isValidPreFactura(request.resource.data.preFactura) &&
+        (!('customerFiscal' in request.resource.data) ||
+          request.resource.data.customerFiscal == null ||
+          isValidCustomerFiscal(request.resource.data.customerFiscal)) &&
+        isOptionalTimestampOrIso(request.resource.data, 'updatedAt');
+    }
+
     // Admin shift updates:
     // - Freezes financial totals, cash counts & expenses once a shift is 'cerrado' (only notes/updatedAt editable).
     function isValidAdminShiftUpdate() {
@@ -1021,6 +1040,7 @@ service cloud.firestore {
       return (role == 'caja_admin' || role == 'mesonero') && (
         isValidCustomerFiscalOnlyOrderUpdate() ||
         (role == 'caja_admin' && isValidAdminOrderSettleUpdate()) ||
+        (role == 'caja_admin' && isValidAdminOrderPreFacturaUpdate()) ||
         (
           isValidOrder(request.resource.data, orderId) && (
             (role == 'caja_admin' && isValidAdminOrderUpdate()) ||

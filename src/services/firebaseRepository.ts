@@ -1867,41 +1867,51 @@ export class FirebasePosRepository implements PosRepository {
       this.pendingReadyAlertIds.delete(location.id);
     }
 
-    // 1. Critical sync: deliver preFactura + preFacturaReady to Mesonero in its own isolated batch
-    //    (only for open orders; closed orders only emit the 80mm receipt print job).
+    // 1. Critical sync: deliver preFactura + preFacturaReady to Mesonero independently
+    //    so an issue on one doc can never roll back the other (only for open orders).
     if (order?.status === 'abierta') {
-      const preFacturaBatch = writeBatch(this.db);
-      let hasPreFacturaWrites = false;
+      const nowIso = new Date().toISOString();
+      const writes: Promise<void>[] = [];
       if (order.preFactura) {
         const orderPatch: Record<string, unknown> = {
           preFactura: stripUndefined(order.preFactura),
+          updatedAt: nowIso,
         };
         if (order.customerFiscal !== undefined) {
           orderPatch.customerFiscal = order.customerFiscal
             ? stripUndefined(order.customerFiscal)
             : null;
         }
-        preFacturaBatch.set(doc(this.db, 'orders', order.id), orderPatch, { merge: true });
-        hasPreFacturaWrites = true;
+        writes.push(
+          withTimeout(
+            setDoc(doc(this.db, 'orders', order.id), orderPatch, { merge: true }),
+            4000,
+            'preFactura.order',
+          ),
+        );
       }
       if (location) {
-        preFacturaBatch.set(
-          doc(this.db, 'locations', location.id),
-          {
-            preFacturaReady: true,
-            kitchenReadyAlert: false,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true },
+        writes.push(
+          withTimeout(
+            setDoc(
+              doc(this.db, 'locations', location.id),
+              {
+                preFacturaReady: true,
+                kitchenReadyAlert: false,
+                updatedAt: nowIso,
+              },
+              { merge: true },
+            ),
+            4000,
+            'preFactura.location',
+          ),
         );
-        hasPreFacturaWrites = true;
       }
-      if (hasPreFacturaWrites) {
-        try {
-          await withTimeout(preFacturaBatch.commit(), 3000, 'preFactura');
-        } catch (err) {
-          if (typeof console !== 'undefined') {
-            console.warn('[FirebasePosRepository] preFactura sync deferred/failed:', err);
+      if (writes.length > 0) {
+        const results = await Promise.allSettled(writes);
+        for (const res of results) {
+          if (res.status === 'rejected' && typeof console !== 'undefined') {
+            console.warn('[FirebasePosRepository] preFactura sync deferred/failed:', res.reason);
           }
         }
       }
